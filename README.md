@@ -170,3 +170,7 @@ The database sleeps when nobody is using it, so the first visit can be slower.
 An independent contract audit, a multisig arbiter, business verification, rate
 limiting on the API, and legal advice on holding customer funds in Ghana and
 Nigeria.
+
+## Licence
+
+[MIT](LICENSE)
