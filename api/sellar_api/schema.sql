@@ -1,0 +1,110 @@
+-- Everything here is paperwork. Money and order status live in the contract;
+-- orders, events and sync_state are only a copy of it and can be rebuilt.
+
+create table if not exists challenges (
+    nonce text primary key,
+    address text not null,
+    message text not null,
+    expires double precision not null
+);
+create index if not exists challenges_expires on challenges (expires);
+
+create table if not exists sessions (
+    token_hash text primary key,
+    address text not null,
+    expires double precision not null
+);
+create index if not exists sessions_expires on sessions (expires);
+
+create table if not exists profiles (
+    address text primary key,
+    name text not null,
+    country text not null,
+    city text not null,
+    about text not null,
+    role text not null check (role in ('buyer', 'supplier'))
+);
+
+create table if not exists listings (
+    id text primary key,
+    supplier text not null references profiles (address),
+    title text not null,
+    description text not null,
+    category text not null,
+    unit text not null,
+    unit_price text not null, -- exact decimal, kept as written
+    min_quantity integer not null check (min_quantity > 0),
+    lead_days integer not null check (lead_days > 0),
+    active boolean not null default true,
+    created_at double precision not null
+);
+create index if not exists listings_market on listings (created_at desc) where active;
+create index if not exists listings_supplier on listings (supplier);
+
+create table if not exists terms (
+    terms_hash text primary key,
+    document text not null, -- the exact text that was hashed, so never json
+    listing_id text not null references listings (id),
+    title text not null,
+    buyer text not null,
+    supplier text not null,
+    amount text not null,
+    deliver_by bigint not null,
+    inspection_secs bigint not null,
+    receipt_key text not null,
+    created_at double precision not null
+);
+
+-- No foreign key to terms: anyone can place an order on the contract directly.
+create table if not exists orders (
+    id bigint primary key,
+    buyer text not null,
+    supplier text not null,
+    amount text not null, -- can exceed 64 bits on the chain
+    fee_bps integer not null,
+    terms_hash text not null,
+    shipment_hash text,
+    deliver_by bigint not null,
+    inspection_secs bigint not null,
+    created_at bigint not null,
+    updated_at bigint not null,
+    status text not null,
+    paid_supplier text not null,
+    paid_buyer text not null,
+    paid_fee text not null,
+    has_terms boolean not null
+);
+create index if not exists orders_buyer on orders (buyer, created_at desc);
+create index if not exists orders_supplier on orders (supplier, created_at desc);
+create index if not exists orders_disputed on orders (created_at desc) where status = 'Disputed';
+
+create table if not exists events (
+    id text primary key,
+    order_id bigint not null,
+    status text not null,
+    tx_hash text not null,
+    ledger bigint not null,
+    at text not null
+);
+create index if not exists events_order on events (order_id, id);
+
+create table if not exists shipments (
+    order_id bigint not null,
+    shipment_hash text not null,
+    document text not null,
+    primary key (order_id, shipment_hash)
+);
+
+create table if not exists statements (
+    id bigint generated always as identity primary key,
+    order_id bigint not null,
+    author text not null,
+    body text not null,
+    created_at double precision not null
+);
+create index if not exists statements_order on statements (order_id, created_at);
+
+create table if not exists sync_state (
+    name text primary key,
+    cursor text not null
+);

@@ -1,0 +1,172 @@
+# Sellar
+
+**Live on Stellar Testnet:** https://sellar-alpha.vercel.app
+
+**Pay when it arrives.** Sellar lets a buyer in Ghana order from a supplier in
+Nigeria (or the other way round) without either having to trust the other first.
+The payment is locked in a Stellar smart contract and released when the buyer
+confirms delivery.
+
+This is a test-network demo. tUSD is play money, businesses are not verified, and
+nothing here is a claim of regulatory compliance.
+
+| Part | What it does | Where |
+|---|---|---|
+| Escrow contract | Holds and releases the money, enforces deadlines | `contracts/escrow` |
+| Test dollar | Free token for demos | `contracts/test-token` |
+| API (Flask, Postgres) | Catalogue, profiles, agreements. Cannot move money | `api` |
+| Web app (React, Tailwind) | Market, trades, disputes, receipts | `web` |
+
+The rules, trade-offs and known limits are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Run it on your computer
+
+You need Docker, Node 22+, Python 3.12+, Rust, and the
+[Stellar CLI](https://developers.stellar.org/docs/tools/cli) 30+.
+
+On Windows, keep the project in a short path such as `C:\dev\sellar`. Long paths
+break the TypeScript compiler and Python's installer.
+
+One-time setup:
+
+```powershell
+rustup target add wasm32v1-none
+python -m venv api\.venv
+api\.venv\Scripts\python -m pip install -r api\requirements-dev.txt
+npm --prefix web install
+```
+
+Start the network, then build and deploy the contracts. The network needs a
+minute or so to start before you deploy.
+
+```powershell
+docker compose up -d
+stellar contract build
+node web/scripts/deploy.mjs local
+```
+
+Start the API and the web app in two terminals:
+
+```powershell
+cd api; .venv\Scripts\python wsgi.py
+```
+
+```powershell
+npm --prefix web run dev
+```
+
+Add the demo businesses, then open http://localhost:5173:
+
+```powershell
+node web/scripts/seed.mjs local
+```
+
+The local network forgets everything when its container is removed. After that,
+run the deploy and seed steps again and restart the API and web app.
+
+To use the contracts already on Testnet instead, skip the deploy step and create
+`api/.env` with just these two lines:
+
+```
+DATABASE_URL=postgresql://sellar:sellar@127.0.0.1:5433/sellar_testnet
+WEB_ORIGINS=http://localhost:5173
+```
+
+## Tests
+
+```powershell
+cargo test --workspace --lib
+```
+
+```powershell
+cd api; .venv\Scripts\python -m pytest
+```
+
+The API tests need the Postgres container running. They use their own database.
+
+```powershell
+npm --prefix web test
+```
+
+With the API running, this runs four real trades at once, end to
+end, including missed deadlines and a dispute:
+
+```powershell
+node web/scripts/e2e.mjs local
+```
+
+Use `testnet` instead of `local` when the API is running on Testnet.
+
+## Three-minute demo
+
+1. **Market.** Open the Ankara wax print. "Ama, in Accra, wants fabric from Lagos.
+   She has never met this supplier."
+2. **Order.** Sign in as Ama and review the agreement. Lock the payment. "The money
+   has left Ama, but Chinedu can't touch it. Neither can we."
+3. **Ship.** In a private window, sign in as Chinedu. Accept, then add a waybill number.
+4. **Settle.** Back as Ama, confirm delivery. Chinedu is paid within seconds.
+5. **Receipt.** Open the receipt link in a third window, signed out. "This page is
+   checking itself against the network, not asking our server."
+6. **If there's time:** open a dispute on a second order and split it as the arbiter.
+
+Use separate windows for each person. Each window keeps its own sign-in.
+
+## Deploy to Stellar Testnet
+
+Already live, deployed 29 December 2026:
+
+| Contract | Address |
+| --- | --- |
+| Escrow | [`CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK`](https://stellar.expert/explorer/testnet/contract/CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK) |
+| Test dollar (tUSD) | [`CBIKLVNUZTTFE6IUCQW56H6B4XGFMKECV5SY6JPIOF75IS2H673Y3R3B`](https://stellar.expert/explorer/testnet/contract/CBIKLVNUZTTFE6IUCQW56H6B4XGFMKECV5SY6JPIOF75IS2H673Y3R3B) |
+
+To use your own wallet, switch Freighter to **Test Net** before signing in.
+
+To deploy a fresh copy:
+
+```powershell
+node web/scripts/deploy.mjs testnet
+```
+
+This writes the local settings, plus `api/testnet.env` and `web/.env.production`,
+which the hosted site uses.
+
+`web/.env.production` puts the demo wallets' private keys, including the arbiter's,
+in the public page. That lets judges try every role, but anyone can then act as
+them. Set `VITE_DEMO_WALLETS='[]'` to require Freighter. The app refuses demo
+wallets on mainnet.
+
+Testnet is reset from time to time. If contracts disappear, deploy again.
+
+## Host it for free
+
+`vercel.json` puts the website and API in one [Vercel](https://vercel.com) project,
+using Vercel Services (in beta). The data lives in a free [Neon](https://neon.com)
+Postgres database. First time only:
+
+```powershell
+npx vercel login
+```
+
+```powershell
+npx vercel link
+```
+
+```powershell
+npx vercel integration add neon
+```
+
+The last step creates the database and saves its password in Vercel as
+`DATABASE_URL`. The API makes its own tables when it starts. Then, for every release:
+
+```powershell
+npx vercel deploy --prod
+```
+
+The database sleeps when nobody is using it, so the first visit can be slower.
+
+## Before real money
+
+An independent contract audit, a multisig arbiter, business verification, rate
+limiting on the API, and legal advice on holding customer funds in Ghana and
+Nigeria.

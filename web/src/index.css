@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@import "@fontsource-variable/bricolage-grotesque";
+@import "@fontsource-variable/instrument-sans";
+
+/* Purple, amber and navy (ink) are taken from the Sellar logo. */
+@theme {
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --font-sans: "Instrument Sans Variable", system-ui, sans-serif;
+  --color-ink: #04102f;
+  --color-muted: #555b74;
+  --color-line: #d9d6e6;
+  --color-mist: #f5f4fa;
+  --color-paper: #ffffff;
+  --color-brand: #381685;
+  --color-brand-dark: #270e62;
+  --color-brand-tint: #ebe6f7;
+  --color-amber: #f39b02;
+  --color-amber-tint: #fef0d2;
+  --color-amber-ink: #6b4100;
+  --color-clay: #a8321c;
+  --color-clay-tint: #f9e3de;
+}
+
+@layer base {
+  body {
+    @apply bg-mist font-sans text-ink antialiased;
+  }
+  h1, h2, h3 {
+    @apply font-display font-semibold tracking-tight text-balance;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+  button, summary, select { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  dialog::backdrop { background: rgb(4 16 47 / 0.6); }
+}
+
+@layer components {
+  .panel { @apply rounded-lg border border-line bg-paper; }
+  .input {
+    @apply w-full rounded-md border border-line bg-paper px-3 py-2 text-ink placeholder:text-muted/70;
+  }
+  .btn {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-4 font-semibold transition-colors disabled:opacity-55;
+  }
+  .btn-main { @apply bg-brand text-white enabled:hover:bg-brand-dark; }
+  .btn-plain { @apply border border-line bg-paper text-ink enabled:hover:border-ink; }
+  .btn-risk { @apply border border-clay bg-paper text-clay enabled:hover:bg-clay-tint; }
+  .num { font-variant-numeric: tabular-nums; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

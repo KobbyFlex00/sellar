@@ -1,0 +1,17 @@
+# Vercel reads this file instead of .gitignore, so secrets are listed here too.
+.env
+.env.local
+.sellar
+.vercel
+.venv
+node_modules
+dist
+target
+__pycache__
+.pytest_cache
+Cargo.*
+contracts
+docs
+api/tests
+web/scripts
+docker-compose.yml

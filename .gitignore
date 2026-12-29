@@ -1,0 +1,12 @@
+target/
+node_modules/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+.env.local
+# Generated demo keys. Test networks only.
+.sellar/
+test_snapshots/
+.vercel/
