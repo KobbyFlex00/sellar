@@ -1,4 +1,4 @@
-import type { Order } from "../lib/api";
+import type { Order, ShipmentDetails } from "../lib/api";
 import { formatMoney, shortNumber } from "../lib/money";
 import { place, Row, ShippingMark, StatusTag } from "./parts";
 
@@ -45,12 +45,13 @@ export function Payout({ order }: { order: Order }) {
 }
 
 export function Shipment({ document }: { document: string }) {
-  const s: { carrier: string; tracking: string; note: string } = JSON.parse(document);
+  const s: ShipmentDetails = JSON.parse(document);
   return (
     <dl>
       <Row label="Carrier">{s.carrier}</Row>
       <Row label="Tracking">{s.tracking}</Row>
       {s.note && <Row label="Note">{s.note}</Row>}
+      {!!s.photos?.length && <Row label="Proof">{s.photos.length === 1 ? "1 photo" : `${s.photos.length} photos`}, shown only to the people on this trade</Row>}
     </dl>
   );
 }

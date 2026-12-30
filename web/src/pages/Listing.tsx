@@ -8,6 +8,7 @@ import { findMismatch } from "../lib/trade";
 import { useSession } from "../session";
 import { Agreement } from "../ui/Agreement";
 import { Field, Loading, Notice, place, ShippingMark, useLoad, useTask } from "../ui/parts";
+import { Gallery } from "../ui/Photos";
 
 type Detail = Listing & { reputation: Reputation | null };
 
@@ -51,7 +52,7 @@ function OrderForm({ item }: { item: Detail }) {
       // Don't take the server's word for it: check what is about to be signed.
       if ((await sha256Hex(made.document)) !== made.terms_hash) throw new Error("The agreement failed its integrity check. Please try again.");
       const wrong = findMismatch(JSON.parse(made.document) as Terms, made, {
-        buyer: wallet.address, supplier: item.supplier.address, quantity: count, total, inspectionDays: Number(form.inspection_days),
+        buyer: wallet.address, supplier: item.supplier.address, quantity: count, total, inspectionDays: Number(form.inspection_days), photos: item.photos,
       });
       if (wrong) throw new Error(`The ${wrong} on the agreement doesn't match what you entered. Reload the page and try again.`);
       setDraft(made);
@@ -129,7 +130,8 @@ export function ListingPage() {
   return (
     <div className="grid items-start gap-8 lg:grid-cols-[1fr_26rem]">
       <div>
-        <p className="text-muted">{item.category}</p>
+        <Gallery hashes={item.photos} title={item.title} />
+        <p className="mt-6 text-muted">{item.category}</p>
         <h1 className="mt-1 text-4xl">{item.title}</h1>
         <p className="mt-3 text-xl"><span className="num font-semibold">{formatMoney(parseMoney(item.unit_price) ?? 0n)}</span> per {item.unit}</p>
         <p className="mt-5 max-w-prose whitespace-pre-line">{item.description}</p>

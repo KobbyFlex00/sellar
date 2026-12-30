@@ -5,17 +5,26 @@ import secrets
 import time
 from decimal import Decimal
 
-from flask import Blueprint, current_app, g, jsonify, request
+from flask import Blueprint, Response, current_app, g, jsonify, request
+from psycopg import sql
 
 from .auth import current_address, new_challenge, signed_in, verify_challenge
 from .sync import terms_match
-from .validate import STROOPS, ApiError, address, choice, integer, iso, money, plain, text
+from .validate import (
+    STROOPS, ApiError, address, choice, clean_jpeg, hashes, integer, iso, money, plain, text,
+)
 
 bp = Blueprint("api", __name__)
 
 COUNTRIES = ("Ghana", "Nigeria")
 CATEGORIES = ("Food & Agro", "Textiles", "Beauty", "Building", "Electronics", "Home")
 UNITS = ("bag", "carton", "piece", "kg", "tonne", "yard", "litre")
+MAX_PHOTOS = 4  # on a listing, or added at one time
+MAX_EVIDENCE = 12  # from each side of an order
+MAX_PHOTO_BYTES = 1_000_000
+DAILY_PHOTOS = 60  # for each wallet
+# Free storage is 1 GB, and going over it switches every photo off for a month.
+MAX_STORED_BYTES = 800_000_000
 
 
 def body():
@@ -122,11 +131,70 @@ def supplier(addr):
     )
 
 
+# --- photos ----------------------------------------------------------------
+
+
+def own_photos(data, low, high):
+    """Photo hashes from a request, all uploaded by the person asking."""
+    wanted = hashes(data, "photos", low, high)
+    found = current_app.db.all(
+        "select hash from photos where owner = %s and hash = any(%s)", g.address, wanted
+    )
+    if len(found) != len(wanted):
+        raise ApiError("One of those photos wasn't uploaded. Please add it again.")
+    return wanted
+
+
+def send_photo(digest, cache):
+    return Response(
+        current_app.photos.get(digest),
+        mimetype="image/jpeg",
+        headers={
+            "Cache-Control": cache,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'",
+        },
+    )
+
+
+@bp.post("/photos")
+@signed_in
+def upload_photo():
+    """Takes the JPEG itself as the request body. Nobody else sees it until it is used."""
+    request.max_content_length = MAX_PHOTO_BYTES
+    db = current_app.db
+    recent = db.one(
+        "select count(*) as n from photos where owner = %s and created_at > %s",
+        g.address, time.time() - 86_400,
+    )
+    if recent["n"] >= DAILY_PHOTOS:
+        raise ApiError("You've added a lot of photos today. Try again tomorrow.", 429)
+    if db.one("select coalesce(sum(size), 0) as n from photos")["n"] >= MAX_STORED_BYTES:
+        raise ApiError("Photo storage is full, so new photos can't be added right now.", 507)
+    data = clean_jpeg(request.get_data())
+    digest = hashlib.sha256(data).hexdigest()
+    current_app.photos.put(digest, data)
+    db.insert(
+        "photos",
+        {"hash": digest, "owner": g.address, "size": len(data), "created_at": time.time()},
+        sql.SQL("on conflict do nothing"),
+    )
+    return jsonify(hash=digest), 201
+
+
+@bp.get("/photos/<digest>")
+def listing_photo(digest):
+    """Product photos are public. Evidence is not, and is served per order below."""
+    if not current_app.db.one("select 1 from listings where photos @> array[%s] limit 1", digest):
+        raise ApiError("Photo not found.", 404)
+    return send_photo(digest, "public, max-age=31536000, s-maxage=31536000, immutable")
+
+
 # --- listings --------------------------------------------------------------
 
 
 LISTING_FIELDS = (
-    "id", "title", "description", "category", "unit", "unit_price", "min_quantity", "lead_days",
+    "id", "title", "description", "category", "unit", "unit_price", "min_quantity", "lead_days", "photos",
 )
 
 
@@ -190,11 +258,24 @@ def create_listing():
         "unit_price": plain(money(data, "unit_price")),
         "min_quantity": integer(data, "min_quantity", 1, 1_000_000),
         "lead_days": integer(data, "lead_days", 1, 60),
+        "photos": own_photos(data, 1, MAX_PHOTOS),
         "active": True,
         "created_at": time.time(),
     }
     current_app.db.insert("listings", item)
     return jsonify(show_listing(item)), 201
+
+
+@bp.put("/listings/<listing_id>/photos")
+@signed_in
+def update_listing_photos(listing_id):
+    """Orders already placed keep the photos in their agreement."""
+    item = find_listing(listing_id)
+    if item["supplier"] != g.address:
+        raise ApiError("Listing not found.", 404)
+    photos = own_photos(body(), 1, MAX_PHOTOS)
+    current_app.db.run("update listings set photos = %s where id = %s", photos, listing_id)
+    return jsonify(show_listing({**item, "photos": photos}))
 
 
 @bp.delete("/listings/<listing_id>")
@@ -231,9 +312,11 @@ def create_terms():
     seller = public_profile(item["supplier"])
     document = canonical(
         {
-            "version": 1,
+            "version": 2,
             "product": item["title"],
             "description": item["description"],
+            # Hashes of the photos the buyer saw, so they can't be swapped later.
+            "photos": item["photos"],
             "unit": item["unit"],
             "unit_price": item["unit_price"],
             "quantity": quantity,
@@ -388,7 +471,11 @@ def order(order_id):
         " where order_id = %s order by created_at",
         order_id,
     )
-    return jsonify(**show_full_order(found), fresh=fresh, statements=statements)
+    evidence = current_app.db.all(
+        "select author, photo, caption, created_at as at from evidence where order_id = %s order by id",
+        order_id,
+    )
+    return jsonify(**show_full_order(found), fresh=fresh, statements=statements, evidence=evidence)
 
 
 @bp.post("/orders/<int:order_id>/shipment")
@@ -407,6 +494,7 @@ def add_shipment(order_id):
             "carrier": text(data, "carrier", 80),
             "tracking": text(data, "tracking", 80),
             "note": text(data, "note", 300, required=False),
+            "photos": own_photos(data, 0, MAX_PHOTOS),
             "nonce": secrets.token_hex(16),
         }
     )
@@ -440,6 +528,52 @@ def add_statement(order_id):
         },
     )
     return "", 201
+
+
+@bp.post("/orders/<int:order_id>/evidence")
+@signed_in
+def add_evidence(order_id):
+    """Photos from either side: what arrived, a waybill, a delivery receipt."""
+    found, _ = party_order(order_id)
+    if g.address not in (found["buyer"], found["supplier"]):
+        raise ApiError("Only the buyer and supplier can add evidence.", 403)
+    if not in_status(found, "Shipped", "Disputed"):
+        raise ApiError("Evidence can only be added after shipping and before the payment is settled.", 409)
+    data = body()
+    photos = own_photos(data, 1, MAX_PHOTOS)
+    caption = text(data, "caption", 200, required=False)
+    added = current_app.db.one(
+        "select count(*) as n from evidence where order_id = %s and author = %s", order_id, g.address
+    )
+    if added["n"] + len(photos) > MAX_EVIDENCE:
+        raise ApiError(f"Each side can add up to {MAX_EVIDENCE} photos to an order.", 429)
+    for photo in photos:
+        current_app.db.insert(
+            "evidence",
+            {
+                "order_id": order_id,
+                "author": g.address,
+                "photo": photo,
+                "caption": caption,
+                "created_at": time.time(),
+            },
+            sql.SQL("on conflict do nothing"),
+        )
+    return "", 201
+
+
+@bp.get("/orders/<int:order_id>/photos/<digest>")
+@signed_in
+def order_photo(order_id, digest):
+    """Evidence, for the people on the order and, in a dispute, the arbiter."""
+    found, _ = party_order(order_id)
+    shipment = show_full_order(found)["shipment"]
+    shown = digest in json.loads(shipment).get("photos", []) if shipment else False
+    if not shown and not current_app.db.one(
+        "select 1 from evidence where order_id = %s and photo = %s", order_id, digest
+    ):
+        raise ApiError("Photo not found.", 404)
+    return send_photo(digest, "private, max-age=3600")
 
 
 @bp.get("/receipts/<int:order_id>/<key>")

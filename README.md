@@ -17,6 +17,11 @@ nothing here is a claim of regulatory compliance.
 | API (Flask, Postgres) | Catalogue, profiles, agreements. Cannot move money | `api` |
 | Web app (React, Tailwind) | Market, trades, disputes, receipts | `web` |
 
+Buyers see product photos before they order, and those photos become part of the
+signed agreement. Both sides can add photo evidence, which only they and, in a
+dispute, the arbiter can see. The arbiter also gets a summary of what is
+confirmed, only claimed, or missing. It never names a winner.
+
 The rules, trade-offs and known limits are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Run it on your computer
@@ -159,7 +164,9 @@ npx vercel integration add neon
 ```
 
 The last step creates the database and saves its password in Vercel as
-`DATABASE_URL`. The API makes its own tables when it starts. Then, for every release:
+`DATABASE_URL`. The API makes its own tables when it starts. Photos need a private Vercel Blob
+store connected to the project, which sets `BLOB_READ_WRITE_TOKEN`. Without one,
+as on your computer, they are saved in `api/.photos`. Then, for every release:
 
 ```powershell
 npx vercel deploy --prod

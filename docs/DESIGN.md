@@ -95,6 +95,12 @@ MongoDB, and the API runs on Vercel beside the website instead of on Render.
 - **The arbiter is trusted.** It can only split a disputed order between its own
   buyer and supplier, never take funds elsewhere. If it never acts, a disputed
   order stays locked. A production version should use a multisig arbiter.
+- **Photos are evidence, not proof.** Product photos are named by their SHA-256
+  hash, and those hashes are part of the signed agreement, so a supplier can't
+  swap them after a sale. Waybill photos are fixed the same way by the shipment
+  hash. Photos added later carry only our server's date. The case summary sorts
+  facts into confirmed, claimed and missing, and leaves the decision to the
+  arbiter.
 - **"Shipped" is a claim, not proof.** The inspection window and dispute exist
   because the chain cannot see a parcel.
 - **Reputation can be farmed** by trading with yourself. It needs KYB to be

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Status, Terms } from "./api";
+import { caseFacts } from "./case";
 import { fromHex, sha256Hex, toHex } from "./hash";
 import { formatMoney, parseMoney } from "./money";
 import { actionsFor, findMismatch, needsAttention, roleOf } from "./trade";
@@ -58,17 +59,18 @@ describe("trade rules", () => {
 });
 
 describe("findMismatch", () => {
-  const asked = { buyer: "A", supplier: "B", quantity: 5, total: 50n, inspectionDays: 2 };
+  const asked = { buyer: "A", supplier: "B", quantity: 5, total: 50n, inspectionDays: 2, photos: ["p1"] };
   const draft = { amount: "50", supplier: "B", deliver_by: 1_800_000_000, inspection_secs: 172_800 };
   const terms = {
-    buyer: { address: "A" }, supplier: { address: "B" }, quantity: 5, inspection_days: 2,
+    buyer: { address: "A" }, supplier: { address: "B" }, quantity: 5, inspection_days: 2, photos: ["p1"],
     deliver_by: new Date(1_800_000_000_000).toISOString(),
   } as Terms;
-  it("passes honest terms and catches a tampered price or payee", () => {
+  it("passes honest terms and catches a tampered price, payee or photo", () => {
     expect(findMismatch(terms, draft, asked)).toBeNull();
     expect(findMismatch(terms, { ...draft, amount: "51" }, asked)).toBe("price");
     expect(findMismatch(terms, { ...draft, supplier: "X" }, asked)).toBe("supplier");
     expect(findMismatch(terms, { ...draft, deliver_by: 1 }, asked)).toBe("deadline");
+    expect(findMismatch({ ...terms, photos: ["swapped"] }, draft, asked)).toBe("set of photos");
   });
 });
 
@@ -97,5 +99,40 @@ describe("wrongNetwork", () => {
     expect(wrongNetwork("PUBLIC", "Test SDF Network ; September 2015"))
       .toBe("Varial is on Main Net. Open Varial, switch the network to Test Net, then try again.");
     expect(wrongNetwork("TESTNET", "Standalone Network ; February 2017")).toContain("demo wallet");
+  });
+});
+
+describe("caseFacts", () => {
+  const event = (status: Status, at: string) => ({ status, at, tx_hash: "", ledger: 1 });
+  const bare = {
+    buyer: "B", supplier: "S", deliver_by: 1_800_000_000, document: JSON.stringify({ photos: [] }),
+    shipment: JSON.stringify({ carrier: "GUO", tracking: "A1", note: "" }),
+    events: [event("Shipped", "2026-12-30T08:15:47Z"), event("Disputed", "2026-12-30T08:16:17Z")],
+    evidence: [], statements: [],
+  };
+  const texts = (kind: string, order: typeof bare | object) =>
+    caseFacts({ ...bare, ...order }).filter((f) => f.kind === kind).map((f) => f.text).join(" ");
+
+  it("lists everything that is missing from a bare dispute", () => {
+    const missing = texts("Missing", {});
+    for (const gap of ["no product photo", "waybill", "photo of what arrived", "supplier hasn't given", "buyer hasn't given"]) {
+      expect(missing).toContain(gap);
+    }
+  });
+
+  it("never presents what one side said as confirmed", () => {
+    const full = {
+      document: JSON.stringify({ photos: ["p1"] }),
+      shipment: JSON.stringify({ carrier: "GUO", tracking: "A1", note: "", photos: ["w"] }),
+      evidence: [{ author: "B", photo: "d", caption: "", at: 1_798_619_000 }],
+      statements: [{ author: "B", text: "Wet", at: 1 }, { author: "S", text: "Dry", at: 2 }],
+    };
+    expect(texts("Missing", full)).toBe("");
+    expect(texts("Confirmed", full)).not.toMatch(/GUO|supplier (says|added)|buyer added/);
+    expect(texts("Claimed", full)).toMatch(/GUO.*supplier added 1 photo when shipping.*buyer added 1 photo/);
+  });
+
+  it("copes with an order that has no paperwork", () => {
+    expect(texts("Confirmed", { document: null, shipment: null })).toContain("Marked as shipped");
   });
 });

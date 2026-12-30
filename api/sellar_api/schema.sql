@@ -40,6 +40,18 @@ create table if not exists listings (
 );
 create index if not exists listings_market on listings (created_at desc) where active;
 create index if not exists listings_supplier on listings (supplier);
+alter table listings add column if not exists photos text[] not null default '{}';
+create index if not exists listings_photos on listings using gin (photos);
+
+-- Who uploaded each photo. The files are kept in file storage, named by hash.
+create table if not exists photos (
+    hash text not null,
+    owner text not null,
+    size integer not null,
+    created_at double precision not null,
+    primary key (hash, owner)
+);
+create index if not exists photos_owner on photos (owner, created_at);
 
 create table if not exists terms (
     terms_hash text primary key,
@@ -103,6 +115,16 @@ create table if not exists statements (
     created_at double precision not null
 );
 create index if not exists statements_order on statements (order_id, created_at);
+
+create table if not exists evidence (
+    id bigint generated always as identity primary key,
+    order_id bigint not null,
+    author text not null,
+    photo text not null,
+    caption text not null,
+    created_at double precision not null,
+    unique (order_id, author, photo)
+);
 
 create table if not exists sync_state (
     name text primary key,

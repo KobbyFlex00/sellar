@@ -16,6 +16,7 @@ export type Listing = {
   unit_price: string;
   min_quantity: number;
   lead_days: number;
+  photos: string[];
   supplier: Profile;
 };
 export type Status =
@@ -40,6 +41,9 @@ export type Order = {
   buyer_profile: Profile;
   supplier_profile: Profile;
 };
+export type Evidence = { author: string; photo: string; caption: string; at: number };
+/** `photos` is missing from shipments and agreements made before photos existed. */
+export type ShipmentDetails = { carrier: string; tracking: string; note: string; photos?: string[] };
 export type ChainEvent = { status: Status; tx_hash: string; ledger: number; at: string };
 export type FullOrder = Order & {
   document: string | null;
@@ -47,6 +51,7 @@ export type FullOrder = Order & {
   shipment: string | null;
   events: ChainEvent[];
   statements?: { author: string; text: string; at: number }[];
+  evidence?: Evidence[];
   fresh: boolean;
 };
 export type Draft = {
@@ -60,6 +65,7 @@ export type Draft = {
 export type Terms = {
   product: string;
   description: string;
+  photos?: string[];
   unit: string;
   unit_price: string;
   quantity: number;
@@ -103,16 +109,36 @@ export class ApiError extends Error {
   }
 }
 
+export const photoPath = (hash: string, orderId?: number) =>
+  orderId === undefined ? `/photos/${hash}` : `/orders/${orderId}/photos/${hash}`;
+/** Address of a product photo. These are public, so an <img> can use it directly. */
+export const photoUrl = (hash: string) => BASE + photoPath(hash);
+
+export async function fetchBytes(path: string): Promise<ArrayBuffer> {
+  let response: Response;
+  try {
+    // Product photos are cached for everyone, so only ask as someone when needed.
+    const headers: HeadersInit = token && path.startsWith("/orders/") ? { Authorization: `Bearer ${token}` } : {};
+    response = await fetch(BASE + path, { headers });
+  } catch {
+    throw new ApiError("Can't load this photo. Check your connection.", 0);
+  }
+  if (!response.ok) throw new ApiError("Can't load this photo right now.", response.status);
+  return response.arrayBuffer();
+}
+
+/** Sends `body` as JSON, or as it is when it's a photo. */
 export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const photo = body instanceof Blob;
   let response: Response;
   try {
     response = await fetch(BASE + path, {
       method,
       headers: {
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(body === undefined ? {} : { "Content-Type": photo ? body.type : "application/json" }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : photo ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError("Can't reach Sellar. Check your connection and try again.", 0);

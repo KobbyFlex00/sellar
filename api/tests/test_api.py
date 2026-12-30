@@ -10,6 +10,22 @@ from stellar_sdk import Keypair
 from sellar_api import create_app
 from sellar_api.chain import cursor_ledger, order_number
 from sellar_api.db import Database, create_database
+from sellar_api.photos import Folder
+from sellar_api.validate import ApiError, clean_jpeg
+
+# A real 16 by 12 pixel photo.
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4R"
+    "DgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"
+    "FBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAA"
+    "AAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAk"
+    "M2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKT"
+    "lJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QA"
+    "HwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdh"
+    "cRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hp"
+    "anN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk"
+    "5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD43ooor9wP6QP/2Q=="
+)
 
 BUYER, SUPPLIER, ARBITER, STRANGER = (Keypair.random() for _ in range(4))
 
@@ -75,6 +91,22 @@ class Client:
         return self.http.open("/api" + path, method=method, headers=headers, **kw)
 
 
+def picture(n=0):
+    """A valid photo, different for each n."""
+    comment = b"\xff\xe2" + (4).to_bytes(2, "big") + bytes([0, n])
+    return JPEG[:2] + comment + JPEG[2:]
+
+
+def upload(c, pair, n=0):
+    r = c.call("POST", "/photos", pair, data=picture(n), content_type="image/jpeg")
+    assert r.status_code == 201, r.json
+    return r.json["hash"]
+
+
+def add_listing(c, pair, **changes):
+    return c.call("POST", "/listings", pair, json={**LISTING, "photos": [upload(c, pair)], **changes})
+
+
 TEST_URL = os.environ.get("TEST_DATABASE_URL", "postgresql://sellar:sellar@127.0.0.1:5433/sellar_test")
 
 
@@ -90,13 +122,13 @@ def database():
 
 
 @pytest.fixture
-def ctx(database):
+def ctx(database, tmp_path):
     database.run(
         "truncate challenges, sessions, profiles, listings, terms, orders,"
-        " events, shipments, statements, sync_state"
+        " events, shipments, statements, sync_state, photos, evidence"
     )
     chain = FakeChain()
-    app = create_app(db=database, chain=chain)
+    app = create_app(db=database, chain=chain, photos=Folder(tmp_path))
     app.syncer.min_interval = 0
     c = Client(app)
     for pair, role, country in ((BUYER, "buyer", "Ghana"), (SUPPLIER, "supplier", "Nigeria")):
@@ -114,7 +146,7 @@ ORDER = {"quantity": 30, "delivery_days": 7, "inspection_days": 2, "deliver_to":
 
 
 def make_draft(c):
-    listing = c.call("POST", "/listings", SUPPLIER, json=LISTING)
+    listing = add_listing(c, SUPPLIER)
     assert listing.status_code == 201, listing.json
     r = c.call("POST", "/terms", BUYER, json={**ORDER, "listing_id": listing.json["id"]})
     assert r.status_code == 201, r.json
@@ -142,8 +174,8 @@ def test_expired_session_is_refused(ctx):
 
 def test_only_suppliers_can_list_and_only_owners_can_remove(ctx):
     c, _, _ = ctx
-    assert c.call("POST", "/listings", BUYER, json=LISTING).status_code == 403
-    item = c.call("POST", "/listings", SUPPLIER, json=LISTING).json
+    assert add_listing(c, BUYER).status_code == 403
+    item = add_listing(c, SUPPLIER).json
     assert c.call("DELETE", f"/listings/{item['id']}", BUYER).status_code == 404
     assert c.call("DELETE", f"/listings/{item['id']}", SUPPLIER).status_code == 204
     assert c.call("GET", "/listings").json == []
@@ -156,7 +188,8 @@ def test_only_suppliers_can_list_and_only_owners_can_remove(ctx):
 ])
 def test_bad_listing_values_are_rejected(ctx, field, value):
     c, _, _ = ctx
-    assert c.call("POST", "/listings", SUPPLIER, json={**LISTING, field: value}).status_code == 400
+    assert add_listing(c, SUPPLIER).status_code == 201
+    assert add_listing(c, SUPPLIER, **{field: value}).status_code == 400
 
 
 def test_terms_price_is_exact_and_hash_covers_the_document(ctx):
@@ -284,7 +317,7 @@ def test_an_old_reading_never_replaces_a_newer_one(ctx):
 
 def test_search_treats_symbols_as_plain_text(ctx):
     c, _, _ = ctx
-    c.call("POST", "/listings", SUPPLIER, json={**LISTING, "title": "100% Cotton"})
+    add_listing(c, SUPPLIER, title="100% Cotton")
     find = lambda q: len(c.http.get("/api/listings", query_string={"q": q}).json)
     assert (find("100% cot"), find("%"), find("_"), find("COTTON")) == (1, 1, 0, 1)
 
@@ -292,7 +325,7 @@ def test_search_treats_symbols_as_plain_text(ctx):
 def test_text_the_database_cannot_hold_is_refused_politely(ctx):
     c, _, _ = ctx
     for bad in ("a\x00b", "\ud800"):
-        r = c.call("POST", "/listings", SUPPLIER, json={**LISTING, "title": bad})
+        r = add_listing(c, SUPPLIER, title=bad)
         assert r.status_code == 400, r.json
     assert c.call("GET", "/orders/" + "9" * 30, BUYER).status_code == 404
     assert c.call("POST", "/terms", BUYER, json={"listing_id": {"a": 1}}).status_code == 400
@@ -305,3 +338,95 @@ def test_order_number_matches_the_contract():
 
 def test_cursor_ledger():
     assert cursor_ledger(f"{(1234 << 32) + 5}-0000000001") == 1234
+
+
+def test_photo_metadata_such_as_location_is_removed():
+    secret = b"Exif\0\0 GPS 5.6037N 0.1870W"
+    tagged = JPEG[:2] + b"\xff\xe1" + (len(secret) + 2).to_bytes(2, "big") + secret + JPEG[2:]
+    cleaned = clean_jpeg(tagged)
+    assert b"GPS" not in cleaned
+    assert cleaned == clean_jpeg(JPEG)
+
+
+@pytest.mark.parametrize("junk", [
+    b"", b"<svg onload=alert(1)>", b"\x89PNG\r\n\x1a\n", JPEG[:40], b"\xff\xd8\xff\xe0\xff\xff\xff\xd9",
+])
+def test_files_that_are_not_jpegs_are_refused(junk):
+    with pytest.raises(ApiError):
+        clean_jpeg(junk)
+
+
+def test_uploads_need_sign_in_and_have_a_size_limit(ctx):
+    c, _, _ = ctx
+    assert c.call("POST", "/photos", data=JPEG).status_code == 401
+    assert c.call("POST", "/photos", SUPPLIER, data=b"x" * 1_000_001).status_code == 413
+    # The larger allowance is for photos only.
+    assert c.call("POST", "/listings", SUPPLIER, data=b"x" * 70_000).status_code in (400, 413)
+
+
+def test_a_listing_needs_photos_its_supplier_uploaded(ctx):
+    c, _, _ = ctx
+    theirs = upload(c, BUYER, 7)
+    for photos in ([], [theirs], ["../../etc"], "x", [upload(c, SUPPLIER, n) for n in range(5)]):
+        assert add_listing(c, SUPPLIER, photos=photos).status_code == 400
+    item = add_listing(c, SUPPLIER).json
+    new = upload(c, SUPPLIER, 9)
+    path = f"/listings/{item['id']}/photos"
+    assert c.call("PUT", path, STRANGER, json={"photos": [upload(c, STRANGER, 3)]}).status_code == 404
+    assert c.call("PUT", path, SUPPLIER, json={"photos": [new]}).json["photos"] == [new]
+    shown = c.http.get(f"/api/photos/{new}")
+    assert shown.status_code == 200 and hashlib.sha256(shown.data).hexdigest() == new
+
+
+def test_the_agreement_keeps_the_photos_the_buyer_saw(ctx):
+    c, _, _ = ctx
+    item = add_listing(c, SUPPLIER).json
+    doc = json.loads(c.call("POST", "/terms", BUYER, json={**ORDER, "listing_id": item["id"]}).json["document"])
+    c.call("PUT", f"/listings/{item['id']}/photos", SUPPLIER, json={"photos": [upload(c, SUPPLIER, 5)]})
+    assert doc["photos"] == item["photos"]
+
+
+def test_evidence_is_private_to_the_order(ctx):
+    c, chain, _ = ctx
+    draft = make_draft(c)
+    oid = chain.place(draft)
+    chain.move(oid, "Accepted")
+    waybill, damage = upload(c, SUPPLIER, 1), upload(c, BUYER, 2)
+    ship = c.call("POST", f"/orders/{oid}/shipment", SUPPLIER,
+                  json={"carrier": "GUO", "tracking": "A1", "photos": [waybill]}).json
+    path = f"/orders/{oid}/evidence"
+    note = {"photos": [damage], "caption": "Water damage"}
+    assert c.call("POST", path, BUYER, json=note).status_code == 409  # nothing has shipped yet
+    chain.move(oid, "Shipped", shipment_hash=ship["shipment_hash"])
+    assert c.call("POST", path, STRANGER, json={"photos": [upload(c, STRANGER, 4)]}).status_code == 404
+    assert c.call("POST", path, BUYER, json={"photos": [waybill]}).status_code == 400  # not theirs
+    assert c.call("POST", path, BUYER, json=note).status_code == 201
+
+    def sees(pair, photo):
+        return c.call("GET", f"/orders/{oid}/photos/{photo}", pair).status_code
+
+    for photo in (waybill, damage):
+        assert sees(BUYER, photo) == sees(SUPPLIER, photo) == 200
+        assert sees(STRANGER, photo) == sees(ARBITER, photo) == 404
+        assert c.http.get(f"/api/photos/{photo}").status_code == 404
+        assert c.http.get(f"/api/orders/{oid}/photos/{photo}").status_code == 401
+    chain.move(oid, "Disputed")
+    assert sees(ARBITER, waybill) == sees(ARBITER, damage) == 200
+    assert c.call("POST", path, ARBITER, json={"photos": [upload(c, ARBITER, 6)]}).status_code == 403
+    order = c.call("GET", f"/orders/{oid}", ARBITER).json
+    assert [(e["photo"], e["caption"]) for e in order["evidence"]] == [(damage, "Water damage")]
+    receipt = c.http.get(f"/api/receipts/{oid}/{order['receipt_key']}").json
+    assert "evidence" not in receipt
+    chain.move(oid, "Resolved")
+    assert c.call("POST", path, BUYER, json={"photos": [upload(c, BUYER, 8)]}).status_code == 409
+
+
+def test_each_side_can_only_add_so_much_evidence(ctx):
+    c, chain, _ = ctx
+    oid = chain.place(make_draft(c))
+    chain.move(oid, "Disputed")
+    path = f"/orders/{oid}/evidence"
+    for start in (10, 14, 18):
+        photos = [upload(c, BUYER, n) for n in range(start, start + 4)]
+        assert c.call("POST", path, BUYER, json={"photos": photos}).status_code == 201
+    assert c.call("POST", path, BUYER, json={"photos": [upload(c, BUYER, 30)]}).status_code == 429

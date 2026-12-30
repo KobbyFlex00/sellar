@@ -10,3 +10,4 @@ __pycache__/
 .sellar/
 test_snapshots/
 .vercel/
+.photos

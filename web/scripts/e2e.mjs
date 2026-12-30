@@ -57,6 +57,14 @@ async function send(pending) {
   const { result } = sent;
   return result?.unwrap ? result.unwrap() : result;
 }
+const JPEG = Buffer.from("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD43ooor9wP6QP/2Q==", "base64");
+async function upload(who) {
+  const r = await fetch(`${API}/photos`, { method: "POST", headers: { "Content-Type": "image/jpeg", Authorization: `Bearer ${who.token}` }, body: JPEG });
+  assert.equal(r.status, 201, "photo upload");
+  return (await r.json()).hash;
+}
+const canSee = async (id, photo, who) =>
+  (await fetch(`${API}/orders/${id}/photos/${photo}`, { headers: { Authorization: `Bearer ${who.token}` } })).status === 200;
 const refused = (pending, code) => assert.rejects(send(pending), new RegExp(`#${code}\\b`));
 const balance = async (p) => (await p.money.balance({ id: p.address })).result;
 const sha = (text) => createHash("sha256").update(text).digest();
@@ -75,7 +83,9 @@ async function trader(role) {
 async function market() {
   const [ama, chinedu] = await Promise.all([trader("buyer"), trader("supplier")]);
   await send(ama.money.faucet({ to: ama.address }));
+  const photo = await upload(chinedu);
   const listing = await call("/listings", "POST", {
+    photos: [photo],
     title: "End-to-end test cloth", description: "Test", category: "Textiles", unit: "piece",
     unit_price: "14.50", min_quantity: 20, lead_days: 3,
   }, chinedu.token);
@@ -85,6 +95,7 @@ async function market() {
       listing_id: listing.id, quantity: 20, delivery_days: 5, inspection_days: 2, deliver_to: "Makola Market, Accra",
     }, ama.token);
     assert.equal(sha(draft.document).toString("hex"), draft.terms_hash);
+    assert.deepEqual(JSON.parse(draft.document).photos, [photo]);
     return Number(await send(ama.escrow.create_order({
       buyer: ama.address, supplier: draft.supplier, amount: BigInt(draft.amount),
       terms_hash: Buffer.from(draft.terms_hash, "hex"), deliver_by: BigInt(draft.deliver_by),
@@ -93,7 +104,7 @@ async function market() {
   }
   async function ship(id) {
     await send(chinedu.escrow.accept({ id: BigInt(id) }));
-    const s = await call(`/orders/${id}/shipment`, "POST", { carrier: "GUO Transport", tracking: `GUO-${id}` }, chinedu.token);
+    const s = await call(`/orders/${id}/shipment`, "POST", { carrier: "GUO Transport", tracking: `GUO-${id}`, photos: [photo] }, chinedu.token);
     await send(chinedu.escrow.ship({ id: BigInt(id), shipment_hash: Buffer.from(s.shipment_hash, "hex") }));
   }
   const close = () => call(`/listings/${listing.id}`, "DELETE", null, chinedu.token);
@@ -131,11 +142,17 @@ async function disputed({ ama, buy, ship }) {
   const before = await balance(ama);
   const id = await buy();
   await ship(id);
+  await sync(ama);
+  const damage = await upload(ama);
+  await call(`/orders/${id}/evidence`, "POST", { photos: [damage], caption: "Water damage" }, ama.token);
+  assert.equal(await canSee(id, damage, arbiter), false, "The arbiter saw evidence before any dispute");
   await send(ama.escrow.dispute({ caller: ama.address, id: BigInt(id) }));
   await call(`/orders/${id}/statements`, "POST", { text: "Four pieces were water damaged." }, ama.token);
   await sync(ama);
   const seen = await call(`/orders/${id}`, "GET", null, arbiter.token);
   assert.equal(seen.statements.length, 1);
+  assert.equal(seen.evidence.length, 1);
+  assert.ok(await canSee(id, damage, arbiter));
   await send(arbiter.escrow.resolve({ id: BigInt(id), to_buyer: 580_000_000n }));
   assert.equal(before - (await balance(ama)), 2_320_000_000n);
   assert.equal(await statusOf(id, ama), "Resolved");

@@ -1,6 +1,7 @@
 import type { Terms } from "../lib/api";
 import { formatMoney, parseMoney } from "../lib/money";
 import { day, place, Row } from "./parts";
+import { PhotoGrid } from "./Photos";
 
 export function Agreement({ document }: { document: string }) {
   const t: Terms = JSON.parse(document);
@@ -9,6 +10,7 @@ export function Agreement({ document }: { document: string }) {
       <dl>
         <Row label="Goods">{t.product}: {t.quantity.toLocaleString()} × {t.unit}</Row>
         <Row label="Description">{t.description}</Row>
+        {!!t.photos?.length && <Row label="Photos"><PhotoGrid hashes={t.photos} alt={t.product} /></Row>}
         <Row label="Price"><span className="num">{formatMoney(parseMoney(t.unit_price) ?? 0n)} per {t.unit}, {formatMoney(parseMoney(t.total) ?? 0n)} in total</span></Row>
         <Row label="Supplier">{t.supplier.name}, {place(t.supplier)}</Row>
         <Row label="Buyer">{t.buyer.name}, {place(t.buyer)}</Row>

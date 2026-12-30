@@ -57,7 +57,7 @@ export const STATUS_LABEL: Record<Status, string> = {
 export function findMismatch(
   terms: Terms,
   draft: { amount: string; supplier: string; deliver_by: number; inspection_secs: number },
-  asked: { buyer: string; supplier: string; quantity: number; total: bigint; inspectionDays: number },
+  asked: { buyer: string; supplier: string; quantity: number; total: bigint; inspectionDays: number; photos: string[] },
 ): string | null {
   if (terms.buyer.address !== asked.buyer) return "buyer";
   if (terms.supplier.address !== asked.supplier || draft.supplier !== asked.supplier) return "supplier";
@@ -66,5 +66,6 @@ export function findMismatch(
   if (Date.parse(terms.deliver_by) !== draft.deliver_by * 1000) return "deadline";
   if (terms.inspection_days !== asked.inspectionDays || draft.inspection_secs !== asked.inspectionDays * 86400)
     return "inspection period";
+  if ((terms.photos ?? []).join() !== asked.photos.join()) return "set of photos";
   return null;
 }

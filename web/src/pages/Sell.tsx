@@ -4,22 +4,45 @@ import { api, type Listing, type Reputation } from "../lib/api";
 import { formatMoney, parseMoney } from "../lib/money";
 import { useSession } from "../session";
 import { Field, Loading, Notice, useLoad, useTask } from "../ui/parts";
+import { PhotoPicker } from "../ui/Photos";
 import { NeedsSignIn } from "../ui/SignIn";
 import { TrackRecord } from "./Listing";
 
 const EMPTY = { title: "", description: "", unit_price: "", min_quantity: "1", lead_days: "3" };
 
+function EditPhotos({ item, done }: { item: Listing; done(): void }) {
+  const [photos, setPhotos] = useState(item.photos);
+  const { busy, error, run } = useTask();
+  return (
+    <div className="mt-4 space-y-3">
+      <PhotoPicker label={`Photos of ${item.title}`} hint="Orders already placed keep the photos the buyer agreed to." value={photos} onChange={setPhotos} />
+      {error && <Notice>{error}</Notice>}
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="btn btn-main" disabled={!!busy || !photos.length}
+          onClick={() => run("save", async () => { await api(`/listings/${item.id}/photos`, "PUT", { photos }); done(); })}>
+          {busy ? "Saving…" : "Save photos"}
+        </button>
+        <button type="button" className="btn btn-plain" disabled={!!busy} onClick={done}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function Shop({ address }: { address: string }) {
   const { config } = useSession();
   const { data, error, reload } = useLoad(() => api<{ listings: Listing[]; reputation: Reputation | null }>(`/suppliers/${address}`), [address]);
   const { busy, error: failed, run } = useTask();
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState({ ...EMPTY, category: config!.categories[0], unit: config!.units[0] });
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run("add", async () => {
-      await api("/listings", "POST", { ...form, min_quantity: Number(form.min_quantity), lead_days: Number(form.lead_days) });
+      if (!photos.length) throw new Error("Add at least one photo, so buyers can see what they're paying for.");
+      await api("/listings", "POST", { ...form, photos, min_quantity: Number(form.min_quantity), lead_days: Number(form.lead_days) });
       setForm({ ...form, ...EMPTY });
+      setPhotos([]);
       reload();
     });
   };
@@ -33,15 +56,24 @@ function Shop({ address }: { address: string }) {
             {data.listings.length === 0 ? <div className="mt-5"><Notice kind="info">Nothing listed yet. Add your first product with the form.</Notice></div> : (
               <ul className="panel mt-5 divide-y divide-line">
                 {data.listings.map((x) => (
-                  <li key={x.id} className="flex items-center justify-between gap-4 px-5 py-4">
+                  <li key={x.id} className="px-5 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="min-w-0">
                       <Link to={`/listing/${x.id}`} className="font-semibold hover:underline">{x.title}</Link>
                       <p className="num text-muted">{formatMoney(parseMoney(x.unit_price) ?? 0n)} per {x.unit}, minimum {x.min_quantity.toLocaleString()}</p>
                     </div>
+                    <div className="flex gap-3">
+                    <button type="button" className="btn btn-plain" aria-expanded={editing === x.id} aria-label={`Photos of ${x.title}`}
+                      onClick={() => setEditing(editing === x.id ? null : x.id)}>
+                      {x.photos.length ? `Photos (${x.photos.length})` : "Add photos"}
+                    </button>
                     <button type="button" className="btn btn-plain" disabled={!!busy} aria-label={`Remove ${x.title}`}
                       onClick={() => run(x.id, async () => { await api(`/listings/${x.id}`, "DELETE"); reload(); })}>
                       {busy === x.id ? "Removing…" : "Remove"}
                     </button>
+                    </div>
+                    </div>
+                    {editing === x.id && <EditPhotos item={x} done={() => { setEditing(null); reload(); }} />}
                   </li>
                 ))}
               </ul>
@@ -53,6 +85,7 @@ function Shop({ address }: { address: string }) {
         <h2 className="text-2xl">Add a product</h2>
         <Field label="Product name"><input className="input" required maxLength={100} value={form.title} onChange={set("title")} /></Field>
         <Field label="Description" hint="Grade, size, packaging. This becomes part of every agreement."><textarea className="input" required rows={3} maxLength={1000} value={form.description} onChange={set("description")} /></Field>
+        <PhotoPicker label="Photos" hint="Up to 4. Buyers see these before they order, and they become part of the agreement." value={photos} onChange={setPhotos} />
         <div className="grid grid-cols-2 gap-4">
           <Field label="Category"><select className="input" value={form.category} onChange={set("category")}>{config!.categories.map((c) => <option key={c}>{c}</option>)}</select></Field>
           <Field label="Sold by the"><select className="input" value={form.unit} onChange={set("unit")}>{config!.units.map((c) => <option key={c}>{c}</option>)}</select></Field>

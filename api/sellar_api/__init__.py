@@ -11,7 +11,7 @@ from .sync import Syncer
 from .validate import ApiError
 
 
-def create_app(db=None, chain=None):
+def create_app(db=None, chain=None, photos=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
@@ -24,9 +24,14 @@ def create_app(db=None, chain=None):
         from .chain import Chain
 
         chain = Chain.from_env()
+    if photos is None:
+        from .photos import from_env
+
+        photos = from_env()
 
     app.db = db
     app.chain = chain
+    app.photos = photos
     app.syncer = Syncer(db, chain)
 
     # Only needed when the website is on a different address from the API.

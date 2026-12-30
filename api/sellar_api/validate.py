@@ -1,5 +1,6 @@
 """Turn untrusted JSON into checked values, or raise ApiError."""
 
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -64,6 +65,46 @@ def plain(value):
     """Decimal to string without exponents or trailing zeros."""
     out = format(value, "f")
     return out.rstrip("0").rstrip(".") if "." in out else out
+
+
+def hashes(data, field, low, high):
+    """A list of different SHA-256 hashes."""
+    value = data.get(field, [])
+    if not isinstance(value, list) or not all(
+        isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in value
+    ):
+        raise ApiError(f"{field} must be a list of photo hashes")
+    if len(set(value)) != len(value):
+        raise ApiError("Each photo can only be added once.")
+    if len(value) < low:
+        raise ApiError("Add at least one photo.")
+    if len(value) > high:
+        raise ApiError(f"Add {high} photos or fewer.")
+    return value
+
+
+# Picture data and colour settings. Everything else in a JPEG's header is
+# metadata, which can include where the photo was taken.
+JPEG_DROP = {0xE1, *range(0xE3, 0xEE), 0xEF, 0xFE}
+
+
+def clean_jpeg(data):
+    """Check that this is a JPEG and return it without its metadata."""
+    bad = ApiError("That photo couldn't be read. Try a different one.")
+    if data[:2] != b"\xff\xd8" or b"\xff\xd9" not in data[-64:]:
+        raise bad
+    out, i = bytearray(data[:2]), 2
+    while i + 4 <= len(data) and data[i] == 0xFF:
+        marker, size = data[i + 1], int.from_bytes(data[i + 2 : i + 4], "big")
+        end = i + 2 + size
+        if marker == 0xDA:  # the picture itself starts here
+            return bytes(out) + data[i:]
+        if size < 2 or end > len(data):
+            break
+        if marker not in JPEG_DROP:
+            out += data[i:end]
+        i = end
+    raise bad
 
 
 def address(value):

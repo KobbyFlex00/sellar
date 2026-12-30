@@ -3,21 +3,22 @@ import { Link } from "react-router";
 import { api, type Listing } from "../lib/api";
 import { formatMoney, parseMoney } from "../lib/money";
 import { useSession } from "../session";
-import { Loading, Notice, place, ShippingMark, useLoad } from "../ui/parts";
+import { Loading, Notice, place, useLoad } from "../ui/parts";
+import { CardPhoto } from "../ui/Photos";
 
 export function Card({ item }: { item: Listing }) {
   return (
-    <Link to={`/listing/${item.id}`} className="panel flex flex-col p-5 transition-colors hover:border-brand">
-      <div className="flex items-start justify-between gap-3">
-        <h3 className="text-xl leading-snug">{item.title}</h3>
-        <ShippingMark name={item.supplier.name} city={item.supplier.city} size={72} />
-      </div>
+    <Link to={`/listing/${item.id}`} className="panel flex flex-col transition-colors hover:border-brand">
+      <CardPhoto hash={item.photos[0]} name={item.supplier.name} city={item.supplier.city} />
+      <div className="flex flex-1 flex-col p-5">
+      <h3 className="text-xl leading-snug">{item.title}</h3>
       <p className="mt-1 text-muted">{item.supplier.name}, {place(item.supplier)}</p>
       <p className="mt-auto pt-5">
         <span className="num font-display text-2xl font-semibold">{formatMoney(parseMoney(item.unit_price) ?? 0n)}</span>
         <span className="text-muted"> per {item.unit}</span>
       </p>
       <p className="text-sm text-muted">Minimum {item.min_quantity.toLocaleString()}, ready in {item.lead_days} days</p>
+      </div>
     </Link>
   );
 }

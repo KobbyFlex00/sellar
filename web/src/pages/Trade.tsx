@@ -7,8 +7,10 @@ import { formatMoney, parseMoney } from "../lib/money";
 import { actionsFor, type Role, roleOf } from "../lib/trade";
 import { useSession } from "../session";
 import { Agreement } from "../ui/Agreement";
+import { CaseSummary, Evidence } from "../ui/Dispute";
 import { History } from "../ui/History";
 import { day, Field, Loading, Notice, useLoad, useTask } from "../ui/parts";
+import { PhotoPicker } from "../ui/Photos";
 import { Payout, Shipment, Waybill } from "../ui/Progress";
 import { NeedsSignIn } from "../ui/SignIn";
 
@@ -31,7 +33,7 @@ function situation(o: FullOrder, role: Role, now: number): string {
       if (buyer) return `Check the goods when they arrive, then release the payment. If there's a problem, open a dispute before ${claimable}. After that the supplier can claim the payment.`;
       return now > o.deliver_by + o.inspection_secs ? "The inspection period is over and the buyer hasn't responded. You can claim the payment." : `You're paid when the buyer confirms delivery. If they don't respond, you can claim the payment after ${claimable}.`;
     case "Disputed":
-      return role === "arbiter" ? "Read both sides, then decide how to split the payment." : "The payment is frozen until the arbiter decides. Add your side of the story below.";
+      return role === "arbiter" ? "Read the case summary and both sides, then decide how to split the payment." : "The payment is frozen until the arbiter decides. Add your evidence and your side of the story below.";
     case "Released": return "This trade is complete.";
     case "Refunded": return "This order was cancelled and the buyer got everything back.";
     case "Resolved": return "The arbiter settled this dispute.";
@@ -46,10 +48,11 @@ type Do = (action: Action, extra?: () => Promise<object>) => void;
 
 function ShipForm({ order, busy, act }: { order: FullOrder; busy: boolean; act: Do }) {
   const [form, setForm] = useState({ carrier: "", tracking: "", note: "" });
+  const [photos, setPhotos] = useState<string[]>([]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     act("ship", async () => {
-      const made = await api<{ document: string; shipment_hash: string }>(`/orders/${order.id}/shipment`, "POST", form);
+      const made = await api<{ document: string; shipment_hash: string }>(`/orders/${order.id}/shipment`, "POST", { ...form, photos });
       if ((await sha256Hex(made.document)) !== made.shipment_hash) throw new Error("The shipment details failed their integrity check. Please try again.");
       return { shipment_hash: made.shipment_hash };
     });
@@ -59,6 +62,7 @@ function ShipForm({ order, busy, act }: { order: FullOrder; busy: boolean; act: 
       <Field label="Carrier"><input className="input" required maxLength={80} placeholder="Transport company or driver" value={form.carrier} onChange={(e) => setForm({ ...form, carrier: e.target.value })} /></Field>
       <Field label="Tracking or waybill number"><input className="input" required maxLength={80} value={form.tracking} onChange={(e) => setForm({ ...form, tracking: e.target.value })} /></Field>
       <div className="sm:col-span-2"><Field label="Note for the buyer (optional)"><input className="input" maxLength={300} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} /></Field></div>
+      <div className="sm:col-span-2"><PhotoPicker label="Waybill or carrier's receipt" hint="Your proof of sending if there's a dispute. You can also add it later, but proof added now is stronger." value={photos} onChange={setPhotos} /></div>
       <button className="btn btn-main sm:justify-self-start" disabled={busy}>{busy ? "Recording shipment…" : "Mark as shipped"}</button>
     </form>
   );
@@ -138,6 +142,9 @@ export function Trade() {
   const can = (a: Action) => actions.includes(a);
   const closed = ["Released", "Refunded", "Resolved"].includes(order.status);
 
+  const summary = order.status === "Disputed" || order.status === "Resolved";
+  const evidence = order.status === "Shipped" || summary || !!order.evidence?.length;
+
   const perform: Do = (action, extra) => {
     if (CONFIRM[action] && !window.confirm(CONFIRM[action])) return;
     void task.run(action, async () => {
@@ -157,6 +164,7 @@ export function Trade() {
     <div className="space-y-6">
       <Waybill order={order} />
       {!order.fresh && <Notice kind="info">Can't reach the Stellar network, so this may be out of date.</Notice>}
+      {summary && role === "arbiter" && <CaseSummary order={order} />}
       <section aria-label="What happens next" className={`rounded-lg border-2 p-6 ${closed ? "border-line bg-paper" : "border-brand bg-brand-tint"}`}>
         <p className="max-w-prose text-lg">{situation(order, role, now)}</p>
         {can("ship") && <ShipForm order={order} busy={!!task.busy} act={perform} />}
@@ -174,6 +182,8 @@ export function Trade() {
       </section>
       <div className="grid items-start gap-6 lg:grid-cols-[1fr_22rem]">
         <div className="space-y-6">
+          {summary && role !== "arbiter" && <CaseSummary order={order} />}
+          {evidence && <Evidence order={order} role={role} reload={reload} />}
           {(order.status === "Disputed" || !!order.statements?.length) && <Statements order={order} reload={reload} />}
           {closed && <Section title="Where the money went"><Payout order={order} /></Section>}
           {order.shipment && <Section title="Shipment"><Shipment document={order.shipment} /></Section>}
