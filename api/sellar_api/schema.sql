@@ -130,3 +130,35 @@ create table if not exists sync_state (
     name text primary key,
     cursor text not null
 );
+
+-- People who signed up with an email address. Test networks only: see easy.py.
+create table if not exists accounts (
+    email text primary key,
+    address text not null unique,
+    secret text not null, -- locked with a key that is not in the database
+    created_at double precision not null
+);
+
+create table if not exists email_codes (
+    email text primary key,
+    code_hash text not null,
+    expires double precision not null,
+    tries integer not null
+);
+
+-- Pretend payments in local money. The dollars behind them move on the test network.
+create table if not exists payments (
+    id text primary key,
+    address text not null,
+    kind text not null check (kind in ('in', 'out')),
+    amount text not null, -- dollars, in units of 0.0000001
+    country text not null,
+    currency text not null,
+    local_amount text not null,
+    rate text not null,
+    method text not null,
+    status text not null check (status in ('pending', 'done', 'failed', 'unknown')),
+    tx_hash text,
+    created_at double precision not null
+);
+create index if not exists payments_address on payments (address, created_at desc);

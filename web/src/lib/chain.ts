@@ -30,7 +30,7 @@ const CONTRACT_ERRORS: Record<number, string> = {
   9: "The delivery deadline has passed.",
   10: "This wallet doesn't have enough money for this.", // stablecoin contracts
   20: "This order has already been placed. Look for it in your trades.",
-  101: "This wallet doesn't have enough tUSD.",
+  101: "There isn't enough money in this account.",
 };
 
 export function explain(error: unknown): string {

@@ -1,6 +1,6 @@
 # Sellar: design and build plan
 
-Trade beyond borders. A buyer in Ghana pays a supplier in Nigeria through an
+Trade beyond borders. A buyer in one country pays a supplier in another through an
 escrow contract on Stellar, so neither has to trust the other first.
 
 ## Why Sellar, out of the 16 concepts
@@ -37,7 +37,7 @@ receipt page that checks itself against the chain.
 
 ## Not in scope
 
-Fiat conversion, logistics integrations, business (KYB) verification, mainnet.
+Real currency conversion (simulated locally, see the README), logistics integrations, business (KYB) verification, mainnet.
 The app never claims regulatory compliance or live USDC settlement.
 
 ## Approaches considered

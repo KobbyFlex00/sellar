@@ -1,8 +1,9 @@
 import varial from "@stellar/varial-sdk";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
+import { api } from "./api";
 
 export type Wallet = {
-  kind: "varial" | "demo";
+  kind: "varial" | "demo" | "email";
   address: string;
   signMessage(message: string): Promise<string>;
   signTransaction(xdr: string): Promise<{ signedTxXdr: string; signerAddress: string }>;
@@ -32,6 +33,19 @@ export function openDemo(demo: DemoWallet, passphrase: string): Wallet {
       const tx = TransactionBuilder.fromXDR(xdr, passphrase);
       tx.sign(pair);
       return { signedTxXdr: tx.toXDR(), signerAddress: address };
+    },
+  };
+}
+
+/** An account opened with an email address: Sellar keeps the wallet and signs for it. */
+export function openEmail(address: string): Wallet {
+  return {
+    kind: "email",
+    address,
+    signMessage: () => Promise.reject(new Error("Email accounts don't sign messages.")),
+    async signTransaction(xdr) {
+      const signed = await api<{ xdr: string }>("/account/sign", "POST", { xdr });
+      return { signedTxXdr: signed.xdr, signerAddress: address };
     },
   };
 }

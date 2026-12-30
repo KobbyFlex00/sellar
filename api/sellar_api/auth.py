@@ -17,7 +17,7 @@ CHALLENGE_SECS = 300
 SESSION_SECS = 12 * 3600
 
 
-def _digest(token):
+def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -40,6 +40,16 @@ def new_challenge(db, raw_address):
     return {"nonce": nonce, "message": message}
 
 
+def start_session(db, address):
+    token = secrets.token_urlsafe(32)
+    # Only a hash is stored, so a database leak does not leak sessions.
+    db.insert(
+        "sessions",
+        {"token_hash": digest(token), "address": address, "expires": time.time() + SESSION_SECS},
+    )
+    return {"token": token, "address": address}
+
+
 def verify_challenge(db, nonce, signature):
     if not isinstance(nonce, str) or not isinstance(signature, str):
         raise ApiError("nonce and signature are required")
@@ -52,20 +62,14 @@ def verify_challenge(db, nonce, signature):
         Keypair.from_public_key(found["address"]).verify_message(found["message"], raw)
     except (BadSignatureError, binascii.Error, ValueError):
         raise ApiError("That signature does not match the wallet.", 401) from None
-    token = secrets.token_urlsafe(32)
-    # Only a hash is stored, so a database leak does not leak sessions.
-    db.insert(
-        "sessions",
-        {"token_hash": _digest(token), "address": found["address"], "expires": time.time() + SESSION_SECS},
-    )
-    return {"token": token, "address": found["address"]}
+    return start_session(db, found["address"])
 
 
 def current_address():
     header = request.headers.get("Authorization", "")
     if not header.startswith("Bearer "):
         return None
-    found = current_app.db.one("select * from sessions where token_hash = %s", _digest(header[7:]))
+    found = current_app.db.one("select * from sessions where token_hash = %s", digest(header[7:]))
     if not found or found["expires"] < time.time():
         return None
     return found["address"]
@@ -76,7 +80,7 @@ def signed_in(view):
     def wrapper(*args, **kwargs):
         g.address = current_address()
         if not g.address:
-            raise ApiError("Please sign in with your wallet.", 401)
+            raise ApiError("Please sign in.", 401)
         return view(*args, **kwargs)
 
     return wrapper

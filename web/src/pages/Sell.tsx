@@ -29,13 +29,14 @@ function EditPhotos({ item, done }: { item: Listing; done(): void }) {
 }
 
 function Shop({ address }: { address: string }) {
-  const { config } = useSession();
+  const { config, about } = useSession();
   const { data, error, reload } = useLoad(() => api<{ listings: Listing[]; reputation: Reputation | null }>(`/suppliers/${address}`), [address]);
   const { busy, error: failed, run } = useTask();
   const [photos, setPhotos] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState({ ...EMPTY, category: config!.categories[0], unit: config!.units[0] });
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
+  const worth = about(parseMoney(form.unit_price) ?? 0n);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run("add", async () => {
@@ -89,7 +90,7 @@ function Shop({ address }: { address: string }) {
         <div className="grid grid-cols-2 gap-4">
           <Field label="Category"><select className="input" value={form.category} onChange={set("category")}>{config!.categories.map((c) => <option key={c}>{c}</option>)}</select></Field>
           <Field label="Sold by the"><select className="input" value={form.unit} onChange={set("unit")}>{config!.units.map((c) => <option key={c}>{c}</option>)}</select></Field>
-          <Field label="Price (tUSD)"><input className="input num" required inputMode="decimal" pattern="\d+(\.\d{1,7})?" title="A number such as 12.50" value={form.unit_price} onChange={set("unit_price")} /></Field>
+          <Field label="Price in US dollars" hint={form.unit_price && worth ? `About ${worth}` : undefined}><input className="input num" required inputMode="decimal" pattern="\d+(\.\d{1,7})?" title="A number such as 12.50" value={form.unit_price} onChange={set("unit_price")} /></Field>
           <Field label="Minimum order"><input className="input num" required type="number" min={1} max={1000000} value={form.min_quantity} onChange={set("min_quantity")} /></Field>
           <Field label="Days to ship"><input className="input num" required type="number" min={1} max={60} value={form.lead_days} onChange={set("lead_days")} /></Field>
         </div>

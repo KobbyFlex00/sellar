@@ -5,12 +5,12 @@ import { Field, Notice, useTask } from "../ui/parts";
 import { NeedsSignIn } from "../ui/SignIn";
 
 function Form() {
-  const { wallet, profile, setProfile, config } = useSession();
+  const { wallet, profile, setProfile, config, country } = useSession();
   const { busy, error, run } = useTask();
   const [saved, setSaved] = useState(false);
   const [form, setForm] = useState({
     name: profile?.name ?? "", city: profile?.city ?? "", about: profile?.about ?? "",
-    country: profile?.country ?? config!.countries[0], role: profile?.role ?? "buyer",
+    country: profile?.country ?? country?.name ?? "", role: profile?.role ?? "buyer",
   });
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => { setSaved(false); setForm({ ...form, [key]: e.target.value }); };
   const submit = (e: FormEvent) => {
@@ -20,7 +20,7 @@ function Form() {
   return (
     <form onSubmit={submit} className="panel mx-auto max-w-xl space-y-4 p-6">
       <h1 className="text-3xl">Your business</h1>
-      <p className="text-sm break-all text-muted">Wallet {wallet!.address}</p>
+      <p className="text-sm break-all text-muted">{profile?.email ? `Signed in as ${profile.email}. Only you can see this.` : `Wallet ${wallet!.address}`}</p>
       <Field label="Business name"><input className="input" required maxLength={80} value={form.name} onChange={set("name")} /></Field>
       <fieldset>
         <legend className="mb-1 font-semibold">I mostly want to</legend>
@@ -31,7 +31,7 @@ function Form() {
         </div>
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Country"><select className="input" value={form.country} onChange={set("country")}>{config!.countries.map((c) => <option key={c}>{c}</option>)}</select></Field>
+        <Field label="Country"><select className="input" required value={form.country} onChange={set("country")}><option value="" disabled>Choose your country</option>{config!.countries.map((c) => <option key={c.code}>{c.name}</option>)}</select></Field>
         <Field label="City"><input className="input" required maxLength={60} value={form.city} onChange={set("city")} /></Field>
       </div>
       <Field label="About (optional)" hint="Shown publicly"><textarea className="input" rows={3} maxLength={400} value={form.about} onChange={set("about")} /></Field>
@@ -44,5 +44,5 @@ function Form() {
 
 export function ProfilePage() {
   const { wallet } = useSession();
-  return wallet ? <Form key={wallet.address} /> : <NeedsSignIn why="Your profile belongs to your wallet." />;
+  return wallet ? <Form key={wallet.address} /> : <NeedsSignIn why="Your profile belongs to your account." />;
 }

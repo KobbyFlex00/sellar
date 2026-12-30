@@ -124,7 +124,7 @@ def database():
 @pytest.fixture
 def ctx(database, tmp_path):
     database.run(
-        "truncate challenges, sessions, profiles, listings, terms, orders,"
+        "truncate accounts, email_codes, payments, challenges, sessions, profiles, listings, terms, orders,"
         " events, shipments, statements, sync_state, photos, evidence"
     )
     chain = FakeChain()

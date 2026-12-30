@@ -1,7 +1,8 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Config, type Profile, setExpiredHandler, setToken } from "./lib/api";
+import { api, type Config, type Country, type Profile, setExpiredHandler, setToken } from "./lib/api";
 import { balance as readBalance } from "./lib/chain";
-import { demoWallets, onPhone, openDemo, openVarial, type Wallet } from "./lib/wallet";
+import { about as aboutLocal, guessCountry } from "./lib/currency";
+import { demoWallets, onPhone, openDemo, openEmail, openVarial, type Wallet } from "./lib/wallet";
 
 type Session = {
   config: Config | null;
@@ -17,15 +18,23 @@ type Session = {
   closeSignIn(): void;
   /** `demo` is an index into demoWallets; leave it out for Varial. */
   signIn(demo?: number): Promise<void>;
+  /** Finish signing in with the code for an email address. */
+  signInEmail(email: string, code: string): Promise<Profile>;
   signOut(): void;
+  /** Whose money to show prices in: your own country, or the one a visitor picked. */
+  country: Country | undefined;
+  pickCountry(code: string): void;
+  /** Roughly what dollars are worth in that money. Null for dollars, or without a rate. */
+  about(stroops: bigint): string | null;
   setProfile(p: Profile): void;
   refreshBalance(): Promise<void>;
 };
 
 const Context = createContext<Session | null>(null);
 const STORE = "sellar.session";
-/** `app` is the address connected through Varial's phone app. */
-type Saved = { token: string; demo?: number; app?: string };
+const COUNTRY = "sellar.country";
+/** `app` is the address connected through Varial's phone app, `email` that of an email account. */
+type Saved = { token: string; demo?: number; app?: string; email?: string };
 
 // Loaded only when a phone needs it, to keep the site light for everyone else.
 const phoneApp = () => import("./lib/walletconnect");
@@ -44,6 +53,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [balance, setBalance] = useState<bigint | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
+  const [rates, setRates] = useState<Record<string, string>>({});
+  const [picked, setPicked] = useState(() => localStorage.getItem(COUNTRY));
+  const pickCountry = useCallback((code: string) => {
+    localStorage.setItem(COUNTRY, code);
+    setPicked(code);
+  }, []);
+  const country = useMemo(() => {
+    const all = config?.countries ?? [];
+    return all.find((c) => c.name === profile?.country) ?? all.find((c) => c.code === picked) ?? guessCountry(all);
+  }, [config, profile, picked]);
+  const about = useCallback(
+    (stroops: bigint) => (country ? aboutLocal(stroops, country.currency, Number(rates[country.currency])) : null),
+    [country, rates],
+  );
+
   const [appLink, setAppLink] = useState<string | null>(null);
   const connecting = useRef<AbortController | null>(null);
   const cancelConnect = useCallback(() => connecting.current?.abort(), []);
@@ -61,6 +85,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setExpiredHandler(signOut);
+    // Without rates the site still works, just in dollars only.
+    api<{ rates: Record<string, string> }>("/rates").then((r) => setRates(r.rates), () => undefined);
     api<Config>("/config")
       .then(async (loaded) => {
         // Restore before showing the app, so signed-in pages don't flash.
@@ -68,7 +94,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (saved) {
           try {
             const demo = saved.demo === undefined ? undefined : demoWallets[saved.demo];
-            const opened = demo ? openDemo(demo, loaded.passphrase)
+            const opened = saved.email ? openEmail(saved.email)
+              : demo ? openDemo(demo, loaded.passphrase)
               : saved.app ? await (await phoneApp()).resumeVarialApp(loaded.passphrase, saved.app)
               : await openVarial(loaded.passphrase);
             setToken(saved.token);
@@ -122,6 +149,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [config],
   );
 
+  const signInEmail = useCallback(async (email: string, code: string) => {
+    const result = await api<{ token: string; address: string; profile: Profile }>("/auth/email/verify", "POST", { email, code });
+    const saved: Saved = { token: result.token, email: result.address };
+    sessionStorage.setItem(STORE, JSON.stringify(saved));
+    setToken(result.token);
+    setBalance(null);
+    setWallet(openEmail(result.address));
+    setProfile(result.profile);
+    setSigningIn(false);
+    return result.profile;
+  }, []);
+
   const refreshBalance = useCallback(async () => {
     if (!config || !wallet) return;
     try {
@@ -135,11 +174,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Session>(
     () => ({
-      config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signOut, setProfile, refreshBalance,
+      config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signInEmail, signOut, setProfile, refreshBalance,
+      country, pickCountry, about,
       askSignIn: () => setSigningIn(true),
       closeSignIn: () => setSigningIn(false),
     }),
-    [config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signOut, refreshBalance],
+    [config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signInEmail, signOut, refreshBalance, country, pickCountry, about],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

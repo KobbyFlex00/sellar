@@ -3,6 +3,7 @@ import type { Status, Terms } from "./api";
 import { caseFacts } from "./case";
 import { fromHex, sha256Hex, toHex } from "./hash";
 import { formatMoney, parseMoney } from "./money";
+import { about, formatLocal, guessCountry } from "./currency";
 import { actionsFor, findMismatch, needsAttention, roleOf } from "./trade";
 import { onPhone, wrongNetwork } from "./wallet";
 import { varialLink } from "./walletconnect";
@@ -134,5 +135,29 @@ describe("caseFacts", () => {
 
   it("copes with an order that has no paperwork", () => {
     expect(texts("Confirmed", { document: null, shipment: null })).toContain("Marked as shipped");
+  });
+});
+
+describe("local money", () => {
+  const at = (code: string, name: string, currency: string) => ({ code, name, currency, pay_in: [], pay_out: [] });
+  const places = [at("GH", "Ghana", "GHS"), at("CN", "China", "CNY"), at("US", "United States", "USD")];
+
+  it("shows each currency in its own way, and never as plain dollars", () => {
+    expect(formatLocal("1206.22", "GHS")).toBe("GH₵1,206.22");
+    expect(formatLocal("61587", "XOF")).toMatch(/61,587$/);
+    expect(formatLocal("0.308", "KWD")).toContain("0.308");
+    for (const other of ["AUD", "CAD", "HKD", "XCD", "SGD", "MXN"]) expect(formatLocal(5, other)).not.toMatch(/^\$/);
+  });
+
+  it("says nothing for dollars or without a rate", () => {
+    expect(about(100n * 10_000_000n, "GHS", 12.0622)).toBe("GH₵1,206.22");
+    expect(about(5n, "USD", 1)).toBeNull();
+    expect(about(5n, "GHS", undefined)).toBeNull();
+    expect(about(5n, "GHS", NaN)).toBeNull();
+  });
+
+  it("guesses the country from the browser, or admits it can't", () => {
+    expect(guessCountry(places, ["fr", "zh-Hans-CN", "en-US"])?.name).toBe("China");
+    expect(guessCountry(places, ["en", "en-ZZ"])).toBeUndefined();
   });
 });

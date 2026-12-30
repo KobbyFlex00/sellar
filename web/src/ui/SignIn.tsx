@@ -1,10 +1,54 @@
-import { useEffect, useRef } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { api } from "../lib/api";
 import { demoWallets, onPhone } from "../lib/wallet";
 import { useSession } from "../session";
-import { Notice, useTask } from "./parts";
+import { Field, Notice, useTask } from "./parts";
+
+function EmailSignIn() {
+  const { signInEmail } = useSession();
+  const go = useNavigate();
+  const { busy, error, run } = useTask();
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run("email", async () => {
+      if (sent === null) {
+        setSent((await api<{ test_code: string }>("/auth/email", "POST", { email })).test_code);
+      } else {
+        const profile = await signInEmail(email, code);
+        if (!profile.name) go("/profile");
+      }
+    });
+  };
+  return (
+    <form onSubmit={submit} className="mt-5 space-y-4">
+      {sent === null ? (
+        <Field label="Email address"><input className="input" type="email" required autoComplete="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+      ) : (
+        <>
+          <p className="rounded-md border-2 border-amber bg-amber-tint p-4">
+            Test only: no email is sent. Your code is <strong className="num">{sent}</strong>.
+          </p>
+          <Field label={`Code for ${email}`}><input className="input num" required inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} /></Field>
+        </>
+      )}
+      {error && <Notice>{error}</Notice>}
+      <div className="flex flex-wrap gap-3">
+        <button className="btn btn-main flex-1" disabled={!!busy}>
+          {sent === null ? (busy ? "One moment…" : "Continue with email") : busy ? "Setting up your account…" : "Sign in"}
+        </button>
+        {sent !== null && <button type="button" className="btn btn-plain" disabled={!!busy} onClick={() => { setSent(null); setCode(""); }}>Start again</button>}
+      </div>
+      <p className="text-sm text-muted">New here? This opens an account. In this version Sellar keeps the keys to it, so use it for test money only.</p>
+    </form>
+  );
+}
 
 export function SignIn() {
-  const { signingIn, closeSignIn, signIn, appLink, cancelConnect } = useSession();
+  const { config, signingIn, closeSignIn, signIn, appLink, cancelConnect } = useSession();
   const { busy, error, run } = useTask();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -16,9 +60,15 @@ export function SignIn() {
     <dialog ref={ref} onClose={() => { cancelConnect(); closeSignIn(); }} aria-labelledby="signin-title"
       className="m-auto w-[min(28rem,calc(100%-2rem))] rounded-lg bg-paper p-6 text-ink">
       <div className="flex items-start justify-between gap-4">
-        <h2 id="signin-title" className="text-2xl">Sign in with your wallet</h2>
+        <h2 id="signin-title" className="text-2xl">{config?.easy ? "Sign in" : "Sign in with your wallet"}</h2>
         <button type="button" className="btn btn-plain" onClick={closeSignIn}>Close</button>
       </div>
+      {config?.easy && signingIn && (
+        <>
+          <EmailSignIn />
+          <h3 className="mt-6 border-t border-line pt-5 text-lg">Already have a Stellar wallet?</h3>
+        </>
+      )}
       <p className="mt-2 text-muted">You sign a short message to prove the wallet is yours. It doesn't move money.</p>
       {appLink ? (
         <div className="mt-5 rounded-md border-2 border-brand bg-brand-tint p-4">
@@ -30,7 +80,7 @@ export function SignIn() {
         </div>
       ) : (
         <>
-          <button type="button" className="btn btn-main mt-5 w-full" disabled={!!busy}
+          <button type="button" className={`btn ${config?.easy ? "btn-plain" : "btn-main"} mt-5 w-full`} disabled={!!busy}
             onClick={() => run("varial", () => signIn())}>
             {busy === "varial" ? "Waiting for Varial…" : "Continue with Varial"}
           </button>

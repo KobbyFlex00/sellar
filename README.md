@@ -2,8 +2,9 @@
 
 **Live on Stellar Testnet:** https://sellar-alpha.vercel.app
 
-**Pay when it arrives.** Sellar lets a buyer in Ghana order from a supplier in
-Nigeria (or the other way round) without either having to trust the other first.
+**Pay when it arrives.** Sellar lets a buyer in one country order from a supplier in
+another without either having to trust the other first: Ghana and China, Togo and
+Nigeria, the UK and Ivory Coast.
 The payment is locked in a Stellar smart contract and released when the buyer
 confirms delivery.
 
@@ -21,6 +22,24 @@ Buyers see product photos before they order, and those photos become part of the
 signed agreement. Both sides can add photo evidence, which only they and, in a
 dispute, the arbiter can see. The arbiter also gets a summary of what is
 confirmed, only claimed, or missing. It never names a winner.
+
+## Trading without a wallet (on your computer only)
+
+Run locally, Sellar also lets people sign up with an email address, see prices in
+their own currency, pay by mobile money, bank or card, and cash out. It covers 186
+countries. They never see a wallet or a coin, but each trade still runs on the
+escrow contract.
+
+It is a simulation, and the hosted site has it switched off:
+
+- The mobile money, bank and card steps are pretend. A test payment partner sends
+  or takes back tUSD on the test network.
+- No email is sent. The sign-in code appears on the screen, so anyone could sign in
+  as anyone.
+- Sellar holds these accounts' keys, encrypted, with the key in `api/.easy.json`.
+  Wallet users still hold their own.
+- Orders are priced and held in dollars. Local amounts move with the
+  [exchange rate](https://www.exchangerate-api.com).
 
 The rules, trade-offs and known limits are in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -102,6 +121,13 @@ node web/scripts/e2e.mjs local
 
 Use `testnet` instead of `local` when the API is running on Testnet.
 
+This one trades between six countries using email accounts, from paying in to
+cashing out:
+
+```powershell
+node web/scripts/e2e-email.mjs
+```
+
 ## Three-minute demo
 
 1. **Market.** Open the Ankara wax print. "Ama, in Accra, wants fabric from Lagos.
@@ -177,8 +203,11 @@ The database sleeps when nobody is using it, so the first visit can be slower.
 ## Before real money
 
 An independent contract audit, a multisig arbiter, business verification, rate
-limiting on the API, and legal advice on holding customer funds in Ghana and
-Nigeria.
+limiting on the API, and legal advice on holding customer funds in every
+country served.
+
+Email accounts would also need real sign-in emails, a licensed payment partner in
+each country, identity checks, and professional key storage.
 
 ## Licence
 

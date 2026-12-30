@@ -9,6 +9,7 @@ from flask import Blueprint, Response, current_app, g, jsonify, request
 from psycopg import sql
 
 from .auth import current_address, new_challenge, signed_in, verify_challenge
+from .countries import COUNTRIES
 from .sync import terms_match
 from .validate import (
     STROOPS, ApiError, address, choice, clean_jpeg, hashes, integer, iso, money, plain, text,
@@ -16,7 +17,6 @@ from .validate import (
 
 bp = Blueprint("api", __name__)
 
-COUNTRIES = ("Ghana", "Nigeria")
 CATEGORIES = ("Food & Agro", "Textiles", "Beauty", "Building", "Electronics", "Home")
 UNITS = ("bag", "carton", "piece", "kg", "tonne", "yard", "litre")
 MAX_PHOTOS = 4  # on a listing, or added at one time
@@ -56,6 +56,12 @@ def public_profile(addr):
     return public_profiles([addr])[addr]
 
 
+def my_profile():
+    """Your own profile, with the private email address nobody else is shown."""
+    found = current_app.db.one("select email from accounts where address = %s", g.address)
+    return {**public_profile(g.address), "email": found["email"] if found else None}
+
+
 def reputation(addr):
     try:
         return current_app.chain.reputation(addr)
@@ -76,7 +82,8 @@ def health():
 def config():
     return jsonify(
         **current_app.chain.public_config(),
-        countries=COUNTRIES,
+        countries=list(COUNTRIES.values()),
+        easy=bool(current_app.easy),
         categories=CATEGORIES,
         units=UNITS,
     )
@@ -100,7 +107,7 @@ def verify():
 @bp.get("/me")
 @signed_in
 def me():
-    return jsonify(public_profile(g.address))
+    return jsonify(my_profile())
 
 
 @bp.put("/me")
@@ -115,7 +122,7 @@ def update_me():
         "role": choice(data, "role", ("buyer", "supplier")),
     }
     current_app.db.upsert("profiles", "address", {"address": g.address, **profile})
-    return jsonify(public_profile(g.address))
+    return jsonify(my_profile())
 
 
 @bp.get("/suppliers/<addr>")

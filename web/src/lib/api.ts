@@ -5,6 +5,18 @@ export type Profile = {
   city: string | null;
   about: string | null;
   role: "buyer" | "supplier" | null;
+  /** Only on your own profile, and only if you signed up with an email address. */
+  email?: string | null;
+};
+export type Country = { code: string; name: string; currency: string; pay_in: string[]; pay_out: string[] };
+export type Quote = { amount: string; currency: string; local_amount: string; rate: string; methods: string[] };
+export type Payment = Omit<Quote, "methods"> & {
+  id: string;
+  kind: "in" | "out";
+  method: string;
+  status: "pending" | "done" | "failed" | "unknown";
+  tx_hash: string | null;
+  created_at: number;
 };
 export type Reputation = { completed: number; disputed: number; missed: number; volume: string };
 export type Listing = {
@@ -87,7 +99,9 @@ export type Config = {
   token_id: string;
   arbiter: string;
   fee_bps: number;
-  countries: string[];
+  countries: Country[];
+  /** Email accounts and test payments are switched on. */
+  easy: boolean;
   categories: string[];
   units: string[];
 };

@@ -8,6 +8,7 @@ import { findMismatch } from "../lib/trade";
 import { useSession } from "../session";
 import { Agreement } from "../ui/Agreement";
 import { Field, Loading, Notice, place, ShippingMark, useLoad, useTask } from "../ui/parts";
+import { About, LocalPayment } from "../ui/Pay";
 import { Gallery } from "../ui/Photos";
 
 type Detail = Listing & { reputation: Reputation | null };
@@ -60,7 +61,7 @@ function OrderForm({ item }: { item: Detail }) {
   }
 
   function pay() {
-    void run("pay", async () => {
+    return run("pay", async () => {
       const id = await createOrder(config!, wallet!, draft!);
       await api("/sync", "POST").catch(() => undefined); // the trade page syncs too
       void refreshBalance();
@@ -68,17 +69,26 @@ function OrderForm({ item }: { item: Detail }) {
     });
   }
 
+  const email = wallet?.kind === "email";
   if (draft) {
+    const short = BigInt(draft.amount) - (balance ?? 0n);
     return (
       <section className="panel p-6">
         <h2 className="text-2xl">Check the agreement</h2>
         <p className="mt-1 mb-3 text-muted">Its fingerprint is saved on the network, so nobody can change it later.</p>
         <Agreement document={draft.document} />
         {error && <div className="mt-4"><Notice>{error}</Notice></div>}
+        {email && poor && !busy && (
+          <div className="mt-6 border-t border-line pt-5">
+            {balance! > 0n && <p className="mb-3">You already have {formatMoney(balance!)}, so you only need to pay the rest.</p>}
+            <LocalPayment kind="in" amount={short} action="Pay and lock it in escrow"
+              done={async () => { await refreshBalance(); await pay(); }} />
+          </div>
+        )}
         <div className="mt-6 flex flex-wrap gap-3">
-          <button type="button" className="btn btn-main" disabled={!!busy || poor} onClick={pay}>
+          {!(email && poor && !busy) && <button type="button" className="btn btn-main" disabled={!!busy || poor} onClick={pay}>
             {busy ? "Locking payment…" : `Lock ${formatMoney(draft.amount)} in escrow`}
-          </button>
+          </button>}
           <button type="button" className="btn btn-plain" disabled={!!busy} onClick={() => setDraft(null)}>Change order</button>
         </div>
       </section>
@@ -107,14 +117,17 @@ function OrderForm({ item }: { item: Detail }) {
       </Field>
       <p className="flex items-baseline justify-between border-t border-line pt-4">
         <span className="font-semibold">Total</span>
-        <span className="num font-display text-3xl font-semibold">{formatMoney(total)}</span>
+        <span className="text-right">
+          <span className="num block font-display text-3xl font-semibold">{formatMoney(total)}</span>
+          <About amount={total} />
+        </span>
       </p>
       {error && <Notice>{error}</Notice>}
-      {wallet && poor && <Notice kind="info">You have {formatMoney(balance!)}. Use "Get test money" at the top of the page to add more.</Notice>}
+      {wallet && !email && poor && <Notice kind="info">You have {formatMoney(balance!)}. Use "Get test money" at the top of the page to add more.</Notice>}
       {wallet && !profile?.name ? (
         <Link to="/profile" className="btn btn-main w-full">Set up your profile to order</Link>
       ) : (
-        <button className="btn btn-main w-full" disabled={!!busy || (!!wallet && poor)}>
+        <button className="btn btn-main w-full" disabled={!!busy || (!!wallet && !email && poor)}>
           {!wallet ? "Sign in to order" : busy ? "Preparing agreement…" : "Review agreement"}
         </button>
       )}
@@ -133,7 +146,7 @@ export function ListingPage() {
         <Gallery hashes={item.photos} title={item.title} />
         <p className="mt-6 text-muted">{item.category}</p>
         <h1 className="mt-1 text-4xl">{item.title}</h1>
-        <p className="mt-3 text-xl"><span className="num font-semibold">{formatMoney(parseMoney(item.unit_price) ?? 0n)}</span> per {item.unit}</p>
+        <p className="mt-3 text-xl"><span className="num font-semibold">{formatMoney(parseMoney(item.unit_price) ?? 0n)}</span> per {item.unit} <About amount={parseMoney(item.unit_price) ?? 0n} className="text-base" /></p>
         <p className="mt-5 max-w-prose whitespace-pre-line">{item.description}</p>
         <section className="mt-8 flex gap-5 border-t border-line pt-6">
           <ShippingMark name={item.supplier.name} city={item.supplier.city} />

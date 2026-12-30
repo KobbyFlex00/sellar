@@ -11,3 +11,5 @@ __pycache__/
 test_snapshots/
 .vercel/
 .photos
+# Test keys for email accounts, made on first run.
+.easy.json

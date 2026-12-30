@@ -7,11 +7,12 @@ from flask_cors import CORS
 from psycopg import DataError
 from werkzeug.exceptions import HTTPException
 
+from .rates import Rates
 from .sync import Syncer
 from .validate import ApiError
 
 
-def create_app(db=None, chain=None, photos=None):
+def create_app(db=None, chain=None, photos=None, easy=None, rates=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
@@ -29,7 +30,14 @@ def create_app(db=None, chain=None, photos=None):
 
         photos = from_env()
 
+    if easy is None:
+        from .easy import Easy
+
+        easy = Easy.from_env()
+
     app.db = db
+    app.easy = easy  # None unless email accounts are switched on
+    app.rates = rates or Rates()
     app.chain = chain
     app.photos = photos
     app.syncer = Syncer(db, chain)
@@ -59,5 +67,8 @@ def create_app(db=None, chain=None, photos=None):
 
     from .routes import bp
 
+    from .money_routes import bp as money_bp
+
     app.register_blueprint(bp, url_prefix="/api")
+    app.register_blueprint(money_bp, url_prefix="/api")
     return app

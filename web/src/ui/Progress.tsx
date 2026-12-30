@@ -1,5 +1,6 @@
 import type { Order, ShipmentDetails } from "../lib/api";
 import { formatMoney, shortNumber } from "../lib/money";
+import { About } from "./Pay";
 import { place, Row, ShippingMark, StatusTag } from "./parts";
 
 const STEPS = ["Payment locked", "Accepted", "Shipped", "Paid out"];
@@ -17,6 +18,7 @@ export function Waybill({ order }: { order: Order }) {
         </div>
         <div className="sm:text-right">
           <p className="num font-display text-3xl font-semibold">{formatMoney(order.amount)}</p>
+          <About amount={order.amount} />
           <div className="mt-1"><StatusTag status={order.status} /></div>
         </div>
       </div>

@@ -177,6 +177,7 @@ export function Trade() {
           {button("cancel", role === "supplier" ? "Decline order" : "Cancel order", "Cancelling…", "btn-plain")}
           {button("dispute", "Open a dispute", "Opening dispute…", "btn-risk")}
           {closed && order.receipt_key && <Link className="btn btn-main" to={`/receipt/${order.id}/${order.receipt_key}`}>View receipt</Link>}
+          {wallet.kind === "email" && BigInt(role === "supplier" ? order.paid_supplier : order.paid_buyer) > 0n && <Link className="btn btn-plain" to="/money">Cash out</Link>}
         </div>
         {task.error && <div className="mt-4"><Notice>{task.error}</Notice></div>}
       </section>

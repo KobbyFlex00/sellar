@@ -39,7 +39,7 @@ export function Trades() {
     () => (wallet ? api<{ orders: Order[]; fresh: boolean }>("/orders") : Promise.resolve(null)),
     [wallet?.address], 10_000,
   );
-  if (!wallet) return <NeedsSignIn why="Your trades are private to the wallet that made them." />;
+  if (!wallet) return <NeedsSignIn why="Your trades are private to the people on them." />;
   if (error && !data) return <Notice>{error}</Notice>;
   if (!data) return <Loading what="your trades" />;
   const now = Date.now() / 1000;

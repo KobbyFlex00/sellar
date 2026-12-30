@@ -15,6 +15,8 @@ if __name__ == "__main__":
     from sellar_api.db import create_database
 
     create_database(os.environ["DATABASE_URL"])
+    # Email accounts and test payments, only when run this way on your computer.
+    os.environ.setdefault("EASY_FILE", str(HERE / ".easy.json"))
 
 from sellar_api import create_app  # noqa: E402  (needs the environment first)
 
