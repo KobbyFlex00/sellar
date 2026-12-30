@@ -132,19 +132,31 @@ create table if not exists sync_state (
 );
 
 -- People who signed up with an email address. Test networks only: see easy.py.
-create table if not exists accounts (
-    email text primary key,
+-- `who` is always scrambled with a key that is not in the database, so the email
+-- address itself is never stored.
+create table if not exists email_accounts (
+    who text primary key,
+    device_hash text not null, -- only the browser that made the account can open it
     address text not null unique,
-    secret text not null, -- locked with a key that is not in the database
+    secret text not null, -- locked with the same kind of key
     created_at double precision not null
 );
 
-create table if not exists email_codes (
-    email text primary key,
+create table if not exists email_sign_ins (
+    who text primary key,
     code_hash text not null,
     expires double precision not null,
     tries integer not null
 );
+
+-- What each visitor did today, to stop anyone overloading the test version.
+create table if not exists uses (
+    id bigserial primary key,
+    kind text not null,
+    who text not null,
+    at double precision not null
+);
+create index if not exists uses_kind on uses (kind, at);
 
 -- Pretend payments in local money. The dollars behind them move on the test network.
 create table if not exists payments (

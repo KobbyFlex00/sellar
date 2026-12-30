@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "../lib/api";
-import { demoWallets, onPhone } from "../lib/wallet";
+import { demoWallets, onPhone, thisBrowser } from "../lib/wallet";
 import { useSession } from "../session";
 import { Field, Notice, useTask } from "./parts";
 
@@ -16,7 +16,7 @@ function EmailSignIn() {
     e.preventDefault();
     void run("email", async () => {
       if (sent === null) {
-        setSent((await api<{ test_code: string }>("/auth/email", "POST", { email })).test_code);
+        setSent((await api<{ test_code: string }>("/auth/email", "POST", { email, device: thisBrowser() })).test_code);
       } else {
         const profile = await signInEmail(email, code);
         if (!profile.name) go("/profile");
@@ -26,7 +26,7 @@ function EmailSignIn() {
   return (
     <form onSubmit={submit} className="mt-5 space-y-4">
       {sent === null ? (
-        <Field label="Email address"><input className="input" type="email" required autoComplete="email" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        <Field label="Make up an email address" hint="This is a test, so please don't use your real one."><input className="input" type="email" required autoComplete="off" placeholder="shop@example.com" maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
       ) : (
         <>
           <p className="rounded-md border-2 border-amber bg-amber-tint p-4">
@@ -42,7 +42,7 @@ function EmailSignIn() {
         </button>
         {sent !== null && <button type="button" className="btn btn-plain" disabled={!!busy} onClick={() => { setSent(null); setCode(""); }}>Start again</button>}
       </div>
-      <p className="text-sm text-muted">New here? This opens an account. In this version Sellar keeps the keys to it, so use it for test money only.</p>
+      <p className="text-sm text-muted">New here? This opens an account. Only this browser can open it again. Sellar keeps its keys, so it's for test money only.</p>
     </form>
   );
 }

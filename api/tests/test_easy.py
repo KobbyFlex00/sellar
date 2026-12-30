@@ -6,17 +6,21 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from stellar_sdk.exceptions import SorobanRpcErrorResponse
 from stellar_sdk import Account, Asset, Keypair, Network, TransactionBuilder, scval
 from test_api import BUYER, FakeChain, database  # noqa: F401
 
 from sellar_api import create_app
+from sellar_api import money_routes
+from sellar_api.auth import digest
 from sellar_api.countries import COUNTRIES, decimals
-from sellar_api.easy import Easy, NothingMoved, check_transaction
+from sellar_api.easy import Easy, NothingMoved, check_transaction, patiently
 from sellar_api.photos import Folder
 from sellar_api.rates import MAX_AGE, Rates
 from sellar_api.validate import ApiError
 
 DOLLAR = 10_000_000
+HERE, ELSEWHERE = "a1" * 32, "b2" * 32
 ESCROW = "CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK"
 TOKEN = "CBIKLVNUZTTFE6IUCQW56H6B4XGFMKECV5SY6JPIOF75IS2H673Y3R3B"
 PASSPHRASE = Network.TESTNET_NETWORK_PASSPHRASE
@@ -31,6 +35,8 @@ def world_rates():
 
 
 class FakeEasy:
+    scramble = staticmethod(lambda kind, value: digest(kind + value))
+
     def __init__(self):
         self.moved, self.error = [], None
 
@@ -56,15 +62,15 @@ class FakeEasy:
 
 @pytest.fixture
 def app(database, tmp_path):  # noqa: F811
-    database.run("truncate accounts, email_codes, payments, challenges, sessions, profiles cascade")
+    database.run("truncate email_accounts, email_sign_ins, uses, payments, challenges, sessions, profiles cascade")
     return create_app(database, FakeChain(), Folder(tmp_path), FakeEasy(), Rates(world_rates))
 
 
 class Person:
-    def __init__(self, app, email, country=None):
+    def __init__(self, app, email, country=None, device=HERE):
         self.http, self.email = app.test_client(), email
-        code = self.http.post("/api/auth/email", json={"email": email}).json["test_code"]
-        r = self.http.post("/api/auth/email/verify", json={"email": email, "code": code})
+        code = self.http.post("/api/auth/email", json={"email": email, "device": device}).json["test_code"]
+        r = self.http.post("/api/auth/email/verify", json={"email": email, "device": device, "code": code})
         assert r.status_code == 200, r.json
         self.token, self.address, self.profile = r.json["token"], r.json["address"], r.json["profile"]
         if country:
@@ -134,19 +140,79 @@ def test_rates_survive_a_short_outage_but_not_a_long_one():
 # --- email accounts ---
 
 
-def test_signing_up_twice_opens_the_same_account_and_keeps_the_email_private(app):
+def test_an_account_opens_again_only_in_the_browser_that_made_it(app):
     first, again = Person(app, "Ama@Example.com ", "Ghana"), Person(app, "ama@example.com")
     assert first.address == again.address
-    assert again.profile["email"] == "ama@example.com"
-    assert again.call("GET", "/me").json["email"] == "ama@example.com"
-    public = app.test_client().get(f"/api/suppliers/{first.address}").json
-    assert "email" not in public and "ama@example.com" not in str(public).replace(public["name"], "")
+    http = app.test_client()
+    ask = lambda **more: http.post("/api/auth/email", json={"email": "ama@example.com", **more})
+    assert ask(device=ELSEWHERE).status_code == 403
+    code = ask(device=HERE).json["test_code"]
+    stolen = http.post("/api/auth/email/verify", json={"email": "ama@example.com", "device": ELSEWHERE, "code": code})
+    assert stolen.status_code == 401 and "token" not in stolen.json
+    for junk in (None, 5, "", "a1", "z" * 64):
+        assert ask(device=junk).status_code == 400
+    assert Person(app, "kofi@example.com", device=ELSEWHERE).address != first.address
+
+
+def test_two_browsers_racing_for_one_address_never_share_an_account(app):
+    http = app.test_client()
+    codes = {d: http.post("/api/auth/email", json={"email": "a@b.co", "device": d}).json["test_code"] for d in (HERE, ELSEWHERE)}
+    results = [http.post("/api/auth/email/verify", json={"email": "a@b.co", "device": d, "code": c}).status_code
+               for d, c in codes.items()]
+    assert results == [200, 403]
+
+
+def test_the_email_address_is_never_stored_or_shown(app):
+    ama = Person(app, "ama@example.com")
+    assert ama.call("PUT", "/me", json={"name": "Shop", "role": "buyer", "country": "Ghana", "city": "X", "about": ""}).status_code == 200
+    app.test_client().post("/api/auth/email", json={"email": "ama@example.com", "device": HERE})
+    for table in ("email_accounts", "email_sign_ins", "profiles", "sessions", "uses"):
+        stored = str(app.db.all(f"select * from {table}"))
+        assert "ama@" not in stored and HERE not in stored
+    assert "ama@" not in ama.call("GET", "/me").text
+
+
+def test_each_visitor_and_the_whole_site_have_daily_limits(app, monkeypatch):
+    monkeypatch.setitem(money_routes.LIMITS, "account", (2, 3))
+    for n in range(4):
+        Person(app, f"home{n}@b.co")  # no limits on your own computer
+    monkeypatch.setenv("VERCEL", "1")
+
+    def join(email, ip):
+        http, headers = app.test_client(), {"X-Forwarded-For": ip}
+        code = http.post("/api/auth/email", json={"email": email, "device": HERE}, headers=headers).json["test_code"]
+        return http.post("/api/auth/email/verify", json={"email": email, "device": HERE, "code": code}, headers=headers).status_code
+
+    assert [join(f"{n}@b.co", "1.1.1.1") for n in range(3)] == [200, 200, 429]
+    assert join("0@b.co", "1.1.1.1") == 200  # an account you already have still opens
+    assert [join(f"x{n}@b.co", f"2.2.2.{n}") for n in range(2)] == [200, 429]
+    assert "1.1.1.1" not in str(app.db.all("select * from uses"))
+    app.db.run("update uses set at = at - 86401")
+    assert join("later@b.co", "1.1.1.1") == 200
+    monkeypatch.setitem(money_routes.LIMITS, "payment", (1, 9))
+    who = Person(app, "pay@b.co", "Ghana")
+    assert [who.pay("in", 5, "Mobile money")[1].status_code for _ in range(2)] == [201, 429]
+    assert len(app.easy.moved) == 1
+
+
+def test_hosted_key_and_partner_turns(database, monkeypatch):  # noqa: F811
+    for name, value in {"EASY_KEY": "ab" * 32 + "\n", "VERCEL": "1", "STELLAR_NETWORK": "testnet", "STELLAR_RPC_URL": "http://localhost:1",
+                        "STELLAR_PASSPHRASE": PASSPHRASE, "ESCROW_CONTRACT_ID": ESCROW, "TOKEN_CONTRACT_ID": TOKEN}.items():
+        monkeypatch.setenv(name, value)
+    easy, same = Easy.from_env(database.turn), Easy.from_env(database.turn)
+    assert [p.secret for p in easy.partners] == [p.secret for p in same.partners]
+    assert len({p.secret for p in easy.partners}) == len(easy.partners)
+    assert easy.scramble("email", "a") == same.scramble("email", "a") != easy.scramble("device", "a")
+    with database.turn(2) as a, database.turn(2) as b:
+        assert {a, b} == {0, 1}
+    with database.turn(2) as a:
+        assert a == 0  # given back afterwards
 
 
 def test_codes_work_once_and_cannot_be_guessed(app):
     http = app.test_client()
-    ask = lambda: http.post("/api/auth/email", json={"email": "a@b.co"}).json["test_code"]
-    check = lambda code: http.post("/api/auth/email/verify", json={"email": "a@b.co", "code": code}).status_code
+    ask = lambda: http.post("/api/auth/email", json={"email": "a@b.co", "device": HERE}).json["test_code"]
+    check = lambda code: http.post("/api/auth/email/verify", json={"email": "a@b.co", "device": HERE, "code": code}).status_code
     code = ask()
     wrong = "000000" if code != "000000" else "111111"
     assert check(wrong) == 401 and check(code) == 200 and check(code) == 401
@@ -155,16 +221,17 @@ def test_codes_work_once_and_cannot_be_guessed(app):
     assert [check(wrong) for _ in range(5)] == [401] * 5
     assert check(code) == 401  # the right code is no use after five wrong ones
     code = ask()
-    app.db.run("update email_codes set expires = 0")
+    app.db.run("update email_sign_ins set expires = 0")
     assert check(code) == 401
     code = ask()
-    assert http.post("/api/auth/email/verify", json={"email": "x@b.co", "code": code}).status_code == 401
+    assert http.post("/api/auth/email/verify", json={"email": "x@b.co", "device": HERE, "code": code}).status_code == 401
     for junk in (None, 5, "", "nope", "a b@c.d", "a@b"):
-        assert http.post("/api/auth/email", json={"email": junk}).status_code == 400
+        assert http.post("/api/auth/email", json={"email": junk, "device": HERE}).status_code == 400
 
 
 def test_everything_is_off_unless_switched_on(database, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.delenv("EASY_FILE", raising=False)
+    monkeypatch.delenv("EASY_KEY", raising=False)
     app = create_app(database, FakeChain(), Folder(tmp_path), rates=Rates(world_rates))
     http = app.test_client()
     assert app.easy is None and http.get("/api/config").json["easy"] is False
@@ -173,9 +240,9 @@ def test_everything_is_off_unless_switched_on(database, tmp_path, monkeypatch): 
     assert http.get("/api/rates").json["rates"]["GHS"] == "10.55"
     monkeypatch.setenv("EASY_FILE", str(tmp_path / "keys.json"))
     monkeypatch.setenv("VERCEL", "1")
-    assert Easy.from_env() is None
+    assert Easy.from_env(None) is None and not (tmp_path / "keys.json").exists()
     with pytest.raises(RuntimeError):
-        Easy("mainnet", "", "", "", "", "", "")
+        Easy("mainnet", "", "", "", "", "", None)
 
 
 # --- signing ---
@@ -213,11 +280,47 @@ def test_signing_needs_an_email_account(app):
     kofi = Person(app, "kofi@example.com")
     assert kofi.call("POST", "/account/sign", json={"xdr": xdr}).status_code == 400
     assert app.test_client().post("/api/account/sign", json={"xdr": xdr}).status_code == 401
-    app.db.run("delete from accounts where email = 'kofi@example.com'")  # now like a wallet user
+    app.db.run("delete from email_accounts where address = %s", kofi.address)  # now like a wallet user
     assert kofi.call("POST", "/account/sign", json={"xdr": xdr}).status_code == 403
 
 
 # --- payments ---
+
+
+def test_a_busy_network_is_retried_and_never_reported_as_uncertain():
+    busy = SorobanRpcErrorResponse(-32603, "preflight queue full; retry later")
+    pair, sent = Keypair.random(), []
+
+    class Token:
+        def __init__(self, failures, submit=None):
+            self.failures, self.submit = failures, submit
+
+        def invoke(self, *args, **kw):
+            if self.failures:
+                self.failures -= 1
+                raise busy
+            return self
+
+        def sign_and_submit(self):
+            sent.append(1)
+            if self.submit:
+                raise self.submit
+
+        send_transaction_response = SimpleNamespace(hash="cd" * 32)
+
+    easy = Easy.__new__(Easy)
+    easy.token = Token(1)
+    assert easy._transfer(pair, BUYER.public_key, 5) == "cd" * 32 and sent == [1]
+    easy.token = Token(99)
+    with pytest.raises(NothingMoved):
+        easy._transfer(pair, BUYER.public_key, 5)
+    assert sent == [1]
+    easy.token = Token(0, submit=busy)  # once sent, it is never sent again and stays uncertain
+    with pytest.raises(SorobanRpcErrorResponse):
+        easy._transfer(pair, BUYER.public_key, 5)
+    assert sent == [1, 1]
+    with pytest.raises(SorobanRpcErrorResponse):
+        patiently(lambda: (_ for _ in ()).throw(busy), waits=())
 
 
 @pytest.mark.parametrize("country, method, currency, local", [

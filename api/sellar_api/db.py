@@ -1,5 +1,6 @@
 """A small Postgres helper. Works on a normal server and on Vercel with Neon."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -37,6 +38,19 @@ class Database:
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("select pg_advisory_xact_lock(%s)", (LOCK,))
             conn.execute(SCHEMA.read_text(encoding="utf-8"))
+
+    @contextmanager
+    def turn(self, places):
+        """Hold one of a few places, so no other server uses it at the same time."""
+        with self.pool.connection() as conn, conn.transaction():
+            for place in range(places):
+                got = conn.execute("select pg_try_advisory_xact_lock(%s, %s) as got", (LOCK, place)).fetchone()
+                if got["got"]:
+                    break
+            else:
+                place = 0
+                conn.execute("select pg_advisory_xact_lock(%s, %s)", (LOCK, place))
+            yield place
 
     def all(self, query, *args):
         with self.pool.connection() as conn:

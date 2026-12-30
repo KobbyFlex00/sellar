@@ -23,23 +23,24 @@ signed agreement. Both sides can add photo evidence, which only they and, in a
 dispute, the arbiter can see. The arbiter also gets a summary of what is
 confirmed, only claimed, or missing. It never names a winner.
 
-## Trading without a wallet (on your computer only)
+## Trading without a wallet
 
-Run locally, Sellar also lets people sign up with an email address, see prices in
-their own currency, pay by mobile money, bank or card, and cash out. It covers 186
-countries. They never see a wallet or a coin, but each trade still runs on the
-escrow contract.
+People can also sign up with an email address, see prices in their own currency,
+pay by mobile money, bank or card, and cash out. It covers 186 countries. They
+never see a wallet or a coin, but each trade still runs on the escrow contract.
 
-It is a simulation, and the hosted site has it switched off:
+**This part is a simulation, on the test network only:**
 
 - The mobile money, bank and card steps are pretend. A test payment partner sends
   or takes back tUSD on the test network.
-- No email is sent. The sign-in code appears on the screen, so anyone could sign in
-  as anyone.
-- Sellar holds these accounts' keys, encrypted, with the key in `api/.easy.json`.
-  Wallet users still hold their own.
+- No email is sent. The sign-in code appears on the screen, so please make up an
+  address. Only the browser that made an account can open it again, and the address
+  is stored only in scrambled form.
+- Sellar holds these accounts' keys, encrypted. The key that unlocks them is kept
+  apart from the database. Wallet users still hold their own.
 - Orders are priced and held in dollars. Local amounts move with the
   [exchange rate](https://www.exchangerate-api.com).
+- Daily limits on sign-ups and test payments keep the free site running.
 
 The rules, trade-offs and known limits are in [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -198,12 +199,20 @@ as on your computer, they are saved in `api/.photos`. Then, for every release:
 npx vercel deploy --prod
 ```
 
+Email accounts are off until the project has an `EASY_KEY` secret: 64 random hex
+characters. Keep it safe, because changing it locks every email account for good. On
+your computer, one is made for you in `api/.easy.json`.
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32), end='')" | npx vercel env add EASY_KEY production --sensitive
+```
+
 The database sleeps when nobody is using it, so the first visit can be slower.
 
 ## Before real money
 
 An independent contract audit, a multisig arbiter, business verification, rate
-limiting on the API, and legal advice on holding customer funds in every
+limiting on the whole API, and legal advice on holding customer funds in every
 country served.
 
 Email accounts would also need real sign-in emails, a licensed payment partner in

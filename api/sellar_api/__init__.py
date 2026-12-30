@@ -33,7 +33,7 @@ def create_app(db=None, chain=None, photos=None, easy=None, rates=None):
     if easy is None:
         from .easy import Easy
 
-        easy = Easy.from_env()
+        easy = Easy.from_env(db.turn)
 
     app.db = db
     app.easy = easy  # None unless email accounts are switched on

@@ -37,7 +37,7 @@ receipt page that checks itself against the chain.
 
 ## Not in scope
 
-Real currency conversion (simulated locally, see the README), logistics integrations, business (KYB) verification, mainnet.
+Real currency conversion (simulated, see the README), logistics integrations, business (KYB) verification, mainnet.
 The app never claims regulatory compliance or live USDC settlement.
 
 ## Approaches considered

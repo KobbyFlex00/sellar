@@ -2,7 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { api, type Config, type Country, type Profile, setExpiredHandler, setToken } from "./lib/api";
 import { balance as readBalance } from "./lib/chain";
 import { about as aboutLocal, guessCountry } from "./lib/currency";
-import { demoWallets, onPhone, openDemo, openEmail, openVarial, type Wallet } from "./lib/wallet";
+import { demoWallets, onPhone, openDemo, openEmail, openVarial, thisBrowser, type Wallet } from "./lib/wallet";
 
 type Session = {
   config: Config | null;
@@ -33,8 +33,8 @@ type Session = {
 const Context = createContext<Session | null>(null);
 const STORE = "sellar.session";
 const COUNTRY = "sellar.country";
-/** `app` is the address connected through Varial's phone app, `email` that of an email account. */
-type Saved = { token: string; demo?: number; app?: string; email?: string };
+/** `app` is the address connected through Varial's phone app, `email` belongs to an email account at `kept`. */
+type Saved = { token: string; demo?: number; app?: string; email?: string; kept?: string };
 
 // Loaded only when a phone needs it, to keep the site light for everyone else.
 const phoneApp = () => import("./lib/walletconnect");
@@ -94,7 +94,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (saved) {
           try {
             const demo = saved.demo === undefined ? undefined : demoWallets[saved.demo];
-            const opened = saved.email ? openEmail(saved.email)
+            const opened = saved.email && saved.kept ? openEmail(saved.kept, saved.email)
               : demo ? openDemo(demo, loaded.passphrase)
               : saved.app ? await (await phoneApp()).resumeVarialApp(loaded.passphrase, saved.app)
               : await openVarial(loaded.passphrase);
@@ -150,12 +150,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const signInEmail = useCallback(async (email: string, code: string) => {
-    const result = await api<{ token: string; address: string; profile: Profile }>("/auth/email/verify", "POST", { email, code });
-    const saved: Saved = { token: result.token, email: result.address };
+    const result = await api<{ token: string; address: string; profile: Profile }>("/auth/email/verify", "POST", { email, code, device: thisBrowser() });
+    const saved: Saved = { token: result.token, email, kept: result.address };
     sessionStorage.setItem(STORE, JSON.stringify(saved));
     setToken(result.token);
     setBalance(null);
-    setWallet(openEmail(result.address));
+    setWallet(openEmail(result.address, email));
     setProfile(result.profile);
     setSigningIn(false);
     return result.profile;

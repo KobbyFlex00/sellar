@@ -38,7 +38,7 @@ function WalletBar() {
           {busy ? "Getting test money…" : "Get test money"}
         </button>}
       </span>
-      <Link to="/profile" className="btn btn-plain">{profile?.name ?? profile?.email ?? short(wallet.address)}</Link>
+      <Link to="/profile" className="btn btn-plain">{profile?.name ?? wallet.email ?? short(wallet.address)}</Link>
       <button type="button" className="min-h-11 text-muted underline underline-offset-2 hover:text-ink" onClick={signOut}>Sign out</button>
       {error && <p role="alert" className="w-full text-right text-sm text-clay">{error}</p>}
     </div>

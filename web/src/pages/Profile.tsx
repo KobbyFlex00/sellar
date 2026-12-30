@@ -20,7 +20,7 @@ function Form() {
   return (
     <form onSubmit={submit} className="panel mx-auto max-w-xl space-y-4 p-6">
       <h1 className="text-3xl">Your business</h1>
-      <p className="text-sm break-all text-muted">{profile?.email ? `Signed in as ${profile.email}. Only you can see this.` : `Wallet ${wallet!.address}`}</p>
+      <p className="text-sm wrap-anywhere text-muted">{wallet?.email ? `Signed in as ${wallet.email}. Only this browser can open this account.` : `Wallet ${wallet!.address}`}</p>
       <Field label="Business name"><input className="input" required maxLength={80} value={form.name} onChange={set("name")} /></Field>
       <fieldset>
         <legend className="mb-1 font-semibold">I mostly want to</legend>

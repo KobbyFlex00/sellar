@@ -1,5 +1,6 @@
 """Local prices for everyone, plus email accounts and test payments when switched on."""
 
+import os
 import re
 import secrets
 import time
@@ -21,6 +22,10 @@ CODE_SECS = 600
 CODE_TRIES = 5
 MAX_PAYMENT = 10_000 * 10_000_000
 
+DAY = 86_400
+# (most per visitor, most for everyone) in a day. Judges may share one connection.
+LIMITS = {"code": (150, 5_000), "account": (30, 500), "payment": (100, 2_000)}
+
 
 @bp.get("/rates")
 def rates():
@@ -40,10 +45,33 @@ def when_on(view):
 
 
 def account():
-    found = current_app.db.one("select * from accounts where address = %s", g.address)
+    found = current_app.db.one("select * from email_accounts where address = %s", g.address)
     if not found:
         raise ApiError("This is only for accounts that signed up with an email address.", 403)
     return found
+
+
+def visitor():
+    """The visitor's network address when hosted. Vercel sets this header itself, so it can't be faked."""
+    if not os.environ.get("VERCEL"):
+        return None
+    return request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or "unknown"
+
+
+def limit(kind):
+    """Count one use, or refuse it. Off on your own computer."""
+    seen = visitor()
+    if seen is None:
+        return
+    db, now, who = current_app.db, time.time(), current_app.easy.scramble("visitor", seen)
+    each, everyone = LIMITS[kind]
+    db.run("delete from uses where at < %s", now - DAY)
+    # Adding it before counting means a burst can't slip through together.
+    use = db.one("insert into uses (kind, who, at) values (%s, %s, %s) returning id", kind, who, now)["id"]
+    used = db.one("select count(*) as all, count(*) filter (where who = %s) as mine from uses where kind = %s", who, kind)
+    if used["mine"] > each or used["all"] > everyone:
+        db.run("delete from uses where id = %s", use)
+        raise ApiError("This free test version has reached its limit for today. Please try again tomorrow.", 429)
 
 
 # --- email accounts ---
@@ -57,17 +85,38 @@ def email_of(data):
     return value
 
 
+def caller(data):
+    """Who is asking, as (scrambled email, scrambled browser). Neither is stored as it is."""
+    email, device = email_of(data), data.get("device")
+    if not isinstance(device, str) or not re.fullmatch(r"[0-9a-f]{64}", device):
+        raise ApiError("Reload the page, then try again.")
+    scramble = current_app.easy.scramble
+    return scramble("email", email), scramble("device", device)
+
+
+def account_of(who, device):
+    found = current_app.db.one("select address, device_hash from email_accounts where who = %s", who)
+    if found and not secrets.compare_digest(found["device_hash"], device):
+        raise ApiError(
+            "That address was used in another browser, and only that browser can open it. Make up a different one.", 403
+        )
+    return found
+
+
 @bp.post("/auth/email")
 @when_on
 def email_code():
     """Nothing is emailed in the test version: the code comes back to be shown on screen."""
-    email = email_of(body())
+    who, device = caller(body())
+    account_of(who, device)
+    limit("code")
     code = f"{secrets.randbelow(1_000_000):06}"
     db = current_app.db
-    db.run("delete from email_codes where expires < %s", time.time())
+    db.run("delete from email_sign_ins where expires < %s", time.time())
+    # Kept per browser, so nobody can use up or replace someone else's code.
     db.upsert(
-        "email_codes", "email",
-        {"email": email, "code_hash": digest(email + code), "expires": time.time() + CODE_SECS, "tries": 0},
+        "email_sign_ins", "who",
+        {"who": who + device, "code_hash": digest(who + device + code), "expires": time.time() + CODE_SECS, "tries": 0},
     )
     return jsonify(test_code=code)
 
@@ -76,34 +125,34 @@ def email_code():
 @when_on
 def email_verify():
     data = body()
-    email, code = email_of(data), data.get("code")
+    (who, device), code = caller(data), data.get("code")
     if not isinstance(code, str):
         raise ApiError("Enter the 6-digit code.")
-    db = current_app.db
+    db, key = current_app.db, who + device
     # Counting the try first means guesses can't be raced.
-    found = db.one("update email_codes set tries = tries + 1 where email = %s returning *", email)
+    found = db.one("update email_sign_ins set tries = tries + 1 where who = %s returning *", key)
     if not found or found["expires"] < time.time() or found["tries"] > CODE_TRIES:
         raise ApiError("That code has expired. Ask for a new one.", 401)
-    if not secrets.compare_digest(found["code_hash"], digest(email + code.strip())):
+    if not secrets.compare_digest(found["code_hash"], digest(key + code.strip())):
         raise ApiError("That code isn't right. Check it and try again.", 401)
     # Only the request that removes the code may continue, so it works once.
-    if not db.run("delete from email_codes where email = %s and code_hash = %s", email, found["code_hash"]):
+    if not db.run("delete from email_sign_ins where who = %s and code_hash = %s", key, found["code_hash"]):
         raise ApiError("That code has expired. Ask for a new one.", 401)
-    owner = db.one("select address from accounts where email = %s", email)
+    owner = account_of(who, device)
     if not owner:
+        limit("account")
         try:
             address, locked = current_app.easy.new_wallet()
         except Exception:
             current_app.logger.exception("Could not set up a wallet")
             raise ApiError("Couldn't set up your account just now. Please try again.", 503) from None
         db.insert(
-            "accounts",
-            {"email": email, "address": address, "secret": locked, "created_at": time.time()},
-            sql.SQL("on conflict (email) do nothing"),
+            "email_accounts",
+            {"who": who, "device_hash": device, "address": address, "secret": locked, "created_at": time.time()},
+            sql.SQL("on conflict (who) do nothing"),
         )
-        owner = db.one("select address from accounts where email = %s", email)
-    session = start_session(db, owner["address"])
-    return jsonify(**session, profile={**public_profile(owner["address"]), "email": email})
+        owner = account_of(who, device)  # checks again, in case another browser was faster
+    return jsonify(**start_session(db, owner["address"]), profile=public_profile(owner["address"]))
 
 
 @bp.post("/account/sign")
@@ -179,6 +228,7 @@ def pay():
     }
     if data.get("local_amount") != terms["local_amount"]:
         raise ApiError("The exchange rate has just changed. Check the new amount and try again.", 409)
+    limit("payment")
     # The same request sent twice must never move money twice.
     if not db.insert("payments", payment, sql.SQL("on conflict (id) do nothing")):
         raise ApiError("That payment was already sent. Check your payments before trying again.", 409)

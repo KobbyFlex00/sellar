@@ -5,8 +5,6 @@ export type Profile = {
   city: string | null;
   about: string | null;
   role: "buyer" | "supplier" | null;
-  /** Only on your own profile, and only if you signed up with an email address. */
-  email?: string | null;
 };
 export type Country = { code: string; name: string; currency: string; pay_in: string[]; pay_out: string[] };
 export type Quote = { amount: string; currency: string; local_amount: string; rate: string; methods: string[] };

@@ -56,12 +56,6 @@ def public_profile(addr):
     return public_profiles([addr])[addr]
 
 
-def my_profile():
-    """Your own profile, with the private email address nobody else is shown."""
-    found = current_app.db.one("select email from accounts where address = %s", g.address)
-    return {**public_profile(g.address), "email": found["email"] if found else None}
-
-
 def reputation(addr):
     try:
         return current_app.chain.reputation(addr)
@@ -107,7 +101,7 @@ def verify():
 @bp.get("/me")
 @signed_in
 def me():
-    return jsonify(my_profile())
+    return jsonify(public_profile(g.address))
 
 
 @bp.put("/me")
@@ -122,7 +116,7 @@ def update_me():
         "role": choice(data, "role", ("buyer", "supplier")),
     }
     current_app.db.upsert("profiles", "address", {"address": g.address, **profile})
-    return jsonify(my_profile())
+    return jsonify(public_profile(g.address))
 
 
 @bp.get("/suppliers/<addr>")

@@ -5,6 +5,8 @@ import { api } from "./api";
 export type Wallet = {
   kind: "varial" | "demo" | "email";
   address: string;
+  /** What was typed to sign up. Sellar's server doesn't keep it. */
+  email?: string;
   signMessage(message: string): Promise<string>;
   signTransaction(xdr: string): Promise<{ signedTxXdr: string; signerAddress: string }>;
 };
@@ -37,11 +39,23 @@ export function openDemo(demo: DemoWallet, passphrase: string): Wallet {
   };
 }
 
+/** A secret that stays in this browser, so only it can open the email accounts made here. */
+export function thisBrowser(): string {
+  const KEY = "sellar.device";
+  let device = localStorage.getItem(KEY);
+  if (!device) {
+    device = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(KEY, device);
+  }
+  return device;
+}
+
 /** An account opened with an email address: Sellar keeps the wallet and signs for it. */
-export function openEmail(address: string): Wallet {
+export function openEmail(address: string, email: string): Wallet {
   return {
     kind: "email",
     address,
+    email,
     signMessage: () => Promise.reject(new Error("Email accounts don't sign messages.")),
     async signTransaction(xdr) {
       const signed = await api<{ xdr: string }>("/account/sign", "POST", { xdr });

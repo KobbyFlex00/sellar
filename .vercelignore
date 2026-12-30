@@ -16,3 +16,4 @@ api/tests
 web/scripts
 docker-compose.yml
 .photos
+.easy.json

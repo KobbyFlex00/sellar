@@ -4,14 +4,18 @@ Someone signs up with an email address, and Sellar keeps a wallet for them. The
 "payment partner" stands in for a licensed company: real test dollars move on the
 network, but the mobile money, bank and card side is only pretend.
 
-Before real people use this: codes must be emailed instead of shown on screen, keys
-must move to a proper custody or passkey service, and a licensed partner must take
-over the payments.
+Codes are shown on screen, not emailed, so a code proves nothing about who someone is.
+What protects an account is that only the browser that made it can open it again.
+
+Before real money: codes must be emailed, keys must move to a proper custody or
+passkey service, and a licensed partner must take over the payments.
 """
 
+import hashlib
+import hmac
 import json
 import os
-import threading
+import time
 from pathlib import Path
 
 from nacl.secret import SecretBox
@@ -20,6 +24,7 @@ from stellar_sdk import Address, Keypair, TransactionEnvelope, scval
 from stellar_sdk.client.requests_client import RequestsClient
 from stellar_sdk.contract import ContractClient
 from stellar_sdk.contract.exceptions import SimulationFailedError, TransactionFailedError
+from stellar_sdk.exceptions import SorobanRpcErrorResponse
 from stellar_sdk.operation import InvokeHostFunction
 
 from .validate import ApiError
@@ -34,8 +39,21 @@ ALLOWED = {
 }
 
 
+PARTNERS = 6  # payments that can be sent at the same time
+
+
 class NothingMoved(Exception):
     """The network refused the transfer, so it is certain that no money moved."""
+
+
+def patiently(ask, waits=(1, 2, 4)):
+    """Ask again when the network's server is busy. Only for steps that can't move money."""
+    for wait in waits:
+        try:
+            return ask()
+        except SorobanRpcErrorResponse:
+            time.sleep(wait)
+    return ask()
 
 
 def check_transaction(xdr, passphrase, address, escrow_id):
@@ -58,35 +76,44 @@ def check_transaction(xdr, passphrase, address, escrow_id):
 
 
 class Easy:
-    def __init__(self, network, rpc_url, passphrase, escrow_id, token_id, key, partner):
+    def __init__(self, network, rpc_url, passphrase, escrow_id, token_id, key, turn):
         if network not in FRIENDBOTS:
             raise RuntimeError("Email accounts and test payments only run on a test network")
         self.friendbot = FRIENDBOTS[network]
         self.web = RequestsClient()
         self.passphrase = passphrase
         self.escrow_id = escrow_id
-        self.box = SecretBox(bytes.fromhex(key))
-        self.partner = Keypair.from_secret(partner)
+        self.key = bytes.fromhex(key)
+        self.box = SecretBox(self.key)
+        # Each partner wallet can only send one payment at a time, on any server.
+        self.turn = turn
+        self.partners = [Keypair.from_raw_ed25519_seed(self._derive(f"partner {i}")) for i in range(PARTNERS)]
         self.token = ContractClient(token_id, rpc_url, passphrase)
-        self.lock = threading.Lock()  # the partner sends one payment at a time
-        self.ready = False
+        self.ready = set()
 
     @classmethod
-    def from_env(cls):
-        """Off unless EASY_FILE is set, which only `python wsgi.py` does. Never on Vercel."""
-        path = os.environ.get("EASY_FILE")
-        if not path or os.environ.get("VERCEL"):
-            return None
-        path = Path(path)
-        if not path.exists():
-            made = {"key": random(SecretBox.KEY_SIZE).hex(), "partner": Keypair.random().secret}
-            path.write_text(json.dumps(made), encoding="utf-8")
-        keys = json.loads(path.read_text(encoding="utf-8"))
+    def from_env(cls, turn):
+        """Off unless there is a key: EASY_KEY when hosted, or a file made by `python wsgi.py`."""
         env = os.environ
+        key = env.get("EASY_KEY", "").strip()
+        if not key:
+            if not env.get("EASY_FILE") or env.get("VERCEL"):
+                return None
+            path = Path(env["EASY_FILE"])
+            if not path.exists():
+                path.write_text(json.dumps({"key": random(SecretBox.KEY_SIZE).hex()}), encoding="utf-8")
+            key = json.loads(path.read_text(encoding="utf-8"))["key"]
         return cls(
             env["STELLAR_NETWORK"], env["STELLAR_RPC_URL"], env["STELLAR_PASSPHRASE"],
-            env["ESCROW_CONTRACT_ID"], env["TOKEN_CONTRACT_ID"], keys["key"], keys["partner"],
+            env["ESCROW_CONTRACT_ID"], env["TOKEN_CONTRACT_ID"], key, turn,
         )
+
+    def _derive(self, purpose):
+        return hmac.new(self.key, purpose.encode(), hashlib.sha256).digest()
+
+    def scramble(self, kind, value):
+        """Lets us recognise a value again without storing it. Useless without the key."""
+        return hmac.new(self._derive(kind), value.encode(), hashlib.sha256).hexdigest()
 
     # --- wallets kept for people ---
 
@@ -113,7 +140,10 @@ class Easy:
 
     def _call(self, pair, name, *args):
         try:
-            tx = self.token.invoke(name, list(args), source=pair.public_key, signer=pair)
+            tx = patiently(lambda: self.token.invoke(name, list(args), source=pair.public_key, signer=pair))
+        except Exception as error:
+            raise NothingMoved(str(error)) from error  # still only a rehearsal, so nothing was sent
+        try:
             tx.sign_and_submit()
         except (SimulationFailedError, TransactionFailedError) as error:
             raise NothingMoved(str(error)) from error
@@ -126,23 +156,24 @@ class Easy:
         )
 
     def _balance(self, address):
-        tx = self.token.invoke("balance", [scval.to_address(address)], parse_result_xdr_fn=scval.to_native)
-        return tx.result()
+        args = [scval.to_address(address)]
+        return patiently(lambda: self.token.invoke("balance", args, parse_result_xdr_fn=scval.to_native)).result()
 
     def pay_in(self, address, stroops):
         """The partner "received" local money, so it sends the same value in test dollars."""
-        with self.lock:
-            me = self.partner.public_key
+        with self.turn(PARTNERS) as free:
+            partner = self.partners[free]
+            me = partner.public_key
             try:
-                if not self.ready:
+                if free not in self.ready:
                     self._activate(me)
-                    self.ready = True
+                    self.ready.add(free)
                 while self._balance(me) < stroops:
-                    self._call(self.partner, "faucet", scval.to_address(me))
+                    self._call(partner, "faucet", scval.to_address(me))
             except Exception as error:
                 raise NothingMoved(str(error)) from error  # nothing has been sent to the buyer yet
-            return self._transfer(self.partner, address, stroops)
+            return self._transfer(partner, address, stroops)
 
     def pay_out(self, locked, stroops):
         """The person's dollars go to the partner, which would then pay them local money."""
-        return self._transfer(self._open(locked), self.partner.public_key, stroops)
+        return self._transfer(self._open(locked), self.partners[0].public_key, stroops)

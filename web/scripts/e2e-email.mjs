@@ -1,11 +1,12 @@
 // Four trades between countries with email accounts, all at once: pay in, order,
-// deliver or refund, cash out. Needs the API running on this computer.
+// deliver or refund, cash out. Uses the API on this
+// computer, or the one in API_URL.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { contract } from "@stellar/stellar-sdk";
 
-const API = "http://localhost:5000/api";
+const API = (process.env.API_URL ?? "http://localhost:5000") + "/api";
 const call = async (path, method = "GET", body, token) => {
   const r = await fetch(API + path, { method, headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
   const t = await r.text(); assert.ok(r.ok, `${method} ${path} ${r.status} ${t.slice(0, 200)}`); return t ? JSON.parse(t) : null;
@@ -14,8 +15,9 @@ const config = await call("/config");
 const run = randomUUID().slice(0, 6); let n = 0;
 async function person(name, role, country) {
   const email = `${name}-${run}-${n++}@example.com`;
-  const { test_code } = await call("/auth/email", "POST", { email });
-  const { token, address } = await call("/auth/email/verify", "POST", { email, code: test_code });
+  const device = createHash("sha256").update(email).digest("hex");
+  const { test_code } = await call("/auth/email", "POST", { email, device });
+  const { token, address } = await call("/auth/email/verify", "POST", { email, device, code: test_code });
   await call("/me", "PUT", { name, role, country, city: "Test", about: "" }, token);
   const common = { rpcUrl: config.rpc_url, networkPassphrase: config.passphrase, publicKey: address,
     signTransaction: async (xdr) => ({ signedTxXdr: (await call("/account/sign", "POST", { xdr }, token)).xdr, signerAddress: address }) };
