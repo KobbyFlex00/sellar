@@ -1,7 +1,7 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Config, type Profile, setExpiredHandler, setToken } from "./lib/api";
 import { balance as readBalance } from "./lib/chain";
-import { demoWallets, openDemo, openFreighter, type Wallet } from "./lib/wallet";
+import { demoWallets, onPhone, openDemo, openVarial, type Wallet } from "./lib/wallet";
 
 type Session = {
   config: Config | null;
@@ -10,9 +10,12 @@ type Session = {
   profile: Profile | null;
   balance: bigint | null;
   signingIn: boolean;
+  /** While Varial's phone app is being asked to connect: the link that opens it. */
+  appLink: string | null;
+  cancelConnect(): void;
   askSignIn(): void;
   closeSignIn(): void;
-  /** `demo` is an index into demoWallets; leave it out for Freighter. */
+  /** `demo` is an index into demoWallets; leave it out for Varial. */
   signIn(demo?: number): Promise<void>;
   signOut(): void;
   setProfile(p: Profile): void;
@@ -21,7 +24,11 @@ type Session = {
 
 const Context = createContext<Session | null>(null);
 const STORE = "sellar.session";
-type Saved = { token: string; demo?: number };
+/** `app` is the address connected through Varial's phone app. */
+type Saved = { token: string; demo?: number; app?: string };
+
+// Loaded only when a phone needs it, to keep the site light for everyone else.
+const phoneApp = () => import("./lib/walletconnect");
 
 export function useSession(): Session {
   const value = useContext(Context);
@@ -37,7 +44,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [balance, setBalance] = useState<bigint | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
+  const [appLink, setAppLink] = useState<string | null>(null);
+  const connecting = useRef<AbortController | null>(null);
+  const cancelConnect = useCallback(() => connecting.current?.abort(), []);
+
   const signOut = useCallback(() => {
+    const saved: Saved | null = JSON.parse(sessionStorage.getItem(STORE) ?? "null");
+    const app = saved?.app;
+    if (app) void phoneApp().then((m) => m.disconnectVarialApp(app)).catch(() => undefined);
     sessionStorage.removeItem(STORE);
     setToken(null);
     setWallet(null);
@@ -54,7 +68,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (saved) {
           try {
             const demo = saved.demo === undefined ? undefined : demoWallets[saved.demo];
-            const opened = demo ? openDemo(demo, loaded.passphrase) : await openFreighter(loaded.passphrase);
+            const opened = demo ? openDemo(demo, loaded.passphrase)
+              : saved.app ? await (await phoneApp()).resumeVarialApp(loaded.passphrase, saved.app)
+              : await openVarial(loaded.passphrase);
             setToken(saved.token);
             const me = await api<Profile>("/me");
             if (me.address !== opened.address) throw new Error("The wallet changed");
@@ -72,10 +88,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (demo?: number) => {
       if (!config) return;
-      const opened =
-        demo === undefined
-          ? await openFreighter(config.passphrase)
-          : openDemo(demoWallets[demo], config.passphrase);
+      const app = demo === undefined && onPhone();
+      let opened: Wallet;
+      if (app) {
+        connecting.current = new AbortController();
+        try {
+          opened = await (await phoneApp()).connectVarialApp(config.passphrase, (link) => {
+            setAppLink(link);
+            location.href = link; // the button on screen is the fallback if this is blocked
+          }, connecting.current.signal);
+        } finally {
+          setAppLink(null);
+        }
+      } else {
+        opened = demo === undefined ? await openVarial(config.passphrase) : openDemo(demoWallets[demo], config.passphrase);
+      }
       const challenge = await api<{ nonce: string; message: string }>("/auth/challenge", "POST", {
         address: opened.address,
       });
@@ -84,7 +111,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         nonce: challenge.nonce,
         signature,
       });
-      const saved: Saved = { token: result.token, demo };
+      const saved: Saved = { token: result.token, demo, app: app ? opened.address : undefined };
       sessionStorage.setItem(STORE, JSON.stringify(saved));
       setToken(result.token);
       setBalance(null);
@@ -108,11 +135,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Session>(
     () => ({
-      config, configError, wallet, profile, balance, signingIn, signIn, signOut, setProfile, refreshBalance,
+      config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signOut, setProfile, refreshBalance,
       askSignIn: () => setSigningIn(true),
       closeSignIn: () => setSigningIn(false),
     }),
-    [config, configError, wallet, profile, balance, signingIn, signIn, signOut, refreshBalance],
+    [config, configError, wallet, profile, balance, signingIn, appLink, cancelConnect, signIn, signOut, refreshBalance],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

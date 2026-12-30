@@ -75,6 +75,7 @@ export function App() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-8 gap-y-3 px-4 py-5 text-sm text-muted">
           <img src="/logo-tagline.svg" alt="Sellar: Trade with Trust" width={165} height={64} />
           <p className="flex-1 basis-60">Test network demo. tUSD is play money with no value, and businesses shown are not verified.</p>
+          <p className="basis-full text-xs">Phone wallet connection: Portions © 2025 Reown, Inc. All Rights Reserved. <a className="underline" href="/walletconnect-license.md">WalletConnect licence</a></p>
         </div>
       </footer>
       <SignIn />

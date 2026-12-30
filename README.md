@@ -120,7 +120,9 @@ Already live, deployed 29 December 2026:
 | Escrow | [`CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK`](https://stellar.expert/explorer/testnet/contract/CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK) |
 | Test dollar (tUSD) | [`CBIKLVNUZTTFE6IUCQW56H6B4XGFMKECV5SY6JPIOF75IS2H673Y3R3B`](https://stellar.expert/explorer/testnet/contract/CBIKLVNUZTTFE6IUCQW56H6B4XGFMKECV5SY6JPIOF75IS2H673Y3R3B) |
 
-To use your own wallet, switch Freighter to **Test Net** before signing in.
+To use your own wallet, use the [Varial](https://varialwallet.com) browser
+extension (formerly Freighter), or open the site in the browser inside Varial's
+phone app. Either way, switch Varial to **Test Net** first.
 
 To deploy a fresh copy:
 
@@ -133,7 +135,7 @@ which the hosted site uses.
 
 `web/.env.production` puts the demo wallets' private keys, including the arbiter's,
 in the public page. That lets judges try every role, but anyone can then act as
-them. Set `VITE_DEMO_WALLETS='[]'` to require Freighter. The app refuses demo
+them. Set `VITE_DEMO_WALLETS='[]'` to require Varial. The app refuses demo
 wallets on mainnet.
 
 Testnet is reset from time to time. If contracts disappear, deploy again.
@@ -173,4 +175,8 @@ Nigeria.
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE) for Sellar's own code.
+
+The phone wallet connection uses WalletConnect, which has
+[its own licence](web/public/walletconnect-license.md): Portions © 2025 Reown,
+Inc. All Rights Reserved. It is free up to 500 wallets a month.

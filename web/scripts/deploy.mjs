@@ -109,7 +109,10 @@ const demo = [
   { label: "Abena Yakubu", hint: "Supplier in Tamale, Ghana", secret: keys.abena },
   { label: "Sellar arbiter", hint: "Decides disputes", secret: keys.arbiter },
 ];
+// Public, like every WalletConnect project ID. Replace it with your own.
+const walletConnect = "VITE_WALLETCONNECT_ID=f5193b13c9ebb147f22941eefaa87883";
 writeFileSync(join(root, "web/.env.local"), `VITE_API_URL=http://localhost:5000
+${walletConnect}
 VITE_DEMO_WALLETS='${JSON.stringify(demo)}'
 `);
 if (name === "testnet") {
@@ -119,6 +122,7 @@ if (name === "testnet") {
   writeFileSync(join(root, "web/.env.production"), `# Written by web/scripts/deploy.mjs. These demo keys are public on purpose:
 # they are throwaway Testnet wallets. Never put real funds in them.
 VITE_API_URL=
+${walletConnect}
 VITE_DEMO_WALLETS='${JSON.stringify(demo)}'
 `);
 }

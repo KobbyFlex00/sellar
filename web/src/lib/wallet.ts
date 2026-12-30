@@ -1,8 +1,8 @@
-import freighter from "@stellar/freighter-api";
+import varial from "@stellar/varial-sdk";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 
 export type Wallet = {
-  kind: "freighter" | "demo";
+  kind: "varial" | "demo";
   address: string;
   signMessage(message: string): Promise<string>;
   signTransaction(xdr: string): Promise<{ signedTxXdr: string; signerAddress: string }>;
@@ -48,34 +48,41 @@ const NETWORK_NAMES: Record<string, string> = {
   [MAINNET]: "Main Net",
 };
 
-/** Say exactly which network to pick, using the names Freighter shows. */
+/** Say exactly which network to pick, using the names Varial shows. */
 export function wrongNetwork(current: string, wanted: string): string {
-  const now = `Freighter is on ${NETWORK_NAMES[current] ?? current}.`;
+  const now = `Varial is on ${NETWORK_NAMES[current] ?? current}.`;
   const target = NETWORK_NAMES[wanted];
   return target
-    ? `${now} Open Freighter, switch the network to ${target}, then try again.`
+    ? `${now} Open Varial, switch the network to ${target}, then try again.`
     : `${now} This copy of Sellar runs on a private test network, so use a demo wallet instead.`;
 }
 
-export async function openFreighter(passphrase: string): Promise<Wallet> {
-  const { isConnected } = await freighter.isConnected();
-  if (!isConnected) throw new Error("Freighter isn't installed. Get it at freighter.app, then reload.");
-  const { address } = check(await freighter.requestAccess());
-  const network = check(await freighter.getNetworkDetails());
+/** Phones have no browser extension, and that includes the browser inside Varial's own app. */
+export function onPhone(userAgent = navigator.userAgent): boolean {
+  const injected = (globalThis as { stellar?: { platform?: string } }).stellar;
+  return injected?.platform === "mobile" || /Android|iPhone|iPad|iPod/i.test(userAgent);
+}
+
+/** Varial is the wallet that used to be called Freighter. */
+export async function openVarial(passphrase: string): Promise<Wallet> {
+  const { isConnected } = await varial.isConnected();
+  if (!isConnected) throw new Error("Varial isn't installed in this browser. Get the extension at varialwallet.com, then reload.");
+  const { address } = check(await varial.requestAccess());
+  const network = check(await varial.getNetworkDetails());
   if (network.networkPassphrase !== passphrase) {
     throw new Error(wrongNetwork(network.network, passphrase));
   }
   const opts = { networkPassphrase: passphrase, address };
   return {
-    kind: "freighter",
+    kind: "varial",
     address,
     async signMessage(message) {
-      const { signedMessage } = check(await freighter.signMessage(message, opts));
-      if (!signedMessage) throw new Error("Freighter did not sign the message.");
+      const { signedMessage } = check(await varial.signMessage(message, opts));
+      if (!signedMessage) throw new Error("Varial did not sign the message.");
       return typeof signedMessage === "string" ? signedMessage : base64(signedMessage);
     },
     async signTransaction(xdr) {
-      return check(await freighter.signTransaction(xdr, opts));
+      return check(await varial.signTransaction(xdr, opts));
     },
   };
 }

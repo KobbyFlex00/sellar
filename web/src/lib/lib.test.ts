@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Status, Terms } from "./api";
 import { fromHex, sha256Hex, toHex } from "./hash";
 import { formatMoney, parseMoney } from "./money";
 import { actionsFor, findMismatch, needsAttention, roleOf } from "./trade";
-import { wrongNetwork } from "./wallet";
+import { onPhone, wrongNetwork } from "./wallet";
+import { varialLink } from "./walletconnect";
 
 describe("money", () => {
   it("parses exactly, without floats", () => {
@@ -71,10 +72,30 @@ describe("findMismatch", () => {
   });
 });
 
+describe("onPhone", () => {
+  it("spots phones and Varial's in-app browser, but not computers", () => {
+    const desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0";
+    expect(onPhone(desktop)).toBe(false);
+    expect(onPhone("Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)")).toBe(true);
+    vi.stubGlobal("stellar", { provider: "freighter", platform: "mobile" });
+    expect(onPhone(desktop)).toBe(true);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("varialLink", () => {
+  it("keeps the whole connection code when Varial reads it back", () => {
+    const uri = "wc:abc@2?expiryTimestamp=1&relay-protocol=irn&symKey=0e39";
+    const link = varialLink(uri);
+    expect(link.startsWith("freighterwallet://wc-redirect?uri=")).toBe(true);
+    expect(decodeURIComponent(new URL(link).search.split("uri=")[1])).toBe(uri); // as the app does it
+  });
+});
+
 describe("wrongNetwork", () => {
   it("names the network to switch to", () => {
     expect(wrongNetwork("PUBLIC", "Test SDF Network ; September 2015"))
-      .toBe("Freighter is on Main Net. Open Freighter, switch the network to Test Net, then try again.");
+      .toBe("Varial is on Main Net. Open Varial, switch the network to Test Net, then try again.");
     expect(wrongNetwork("TESTNET", "Standalone Network ; February 2017")).toContain("demo wallet");
   });
 });

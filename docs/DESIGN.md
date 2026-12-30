@@ -48,13 +48,14 @@ The app never claims regulatory compliance or live USDC settlement.
 | Everything on-chain, no server | Purest, but listings and search get slow and costly |
 | **Escrow on-chain, catalogue off-chain (chosen)** | Two systems to keep in step, solved by treating the chain as the truth |
 
-The stack is the team's: React + Tailwind, Flask, Rust/Soroban, Freighter,
+The stack is the team's: React + Tailwind, Flask, Rust/Soroban, Varial
+(formerly Freighter),
 Stellar Testnet and Vercel. Two changes for free hosting: Neon Postgres replaces
 MongoDB, and the API runs on Vercel beside the website instead of on Render.
 
 ## Architecture
 
-    Browser (React) ---- signs with Freighter ----> Escrow contract (Soroban)
+    Browser (React) ---- signs with Varial -------> Escrow contract (Soroban)
        |                                                 ^
        | listings, profiles, order terms                 | reads state only
        v                                                 |
