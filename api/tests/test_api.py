@@ -27,7 +27,7 @@ JPEG = base64.b64decode(
     "5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD43ooor9wP6QP/2Q=="
 )
 
-BUYER, SUPPLIER, ARBITER, STRANGER = (Keypair.random() for _ in range(4))
+BUYER, SUPPLIER, ARBITER, ARBITER_2, STRANGER = (Keypair.random() for _ in range(5))
 
 
 class FakeChain:
@@ -39,7 +39,8 @@ class FakeChain:
         self.down = False
 
     def public_config(self):
-        return {"arbiter": ARBITER.public_key, "network": "local", "fee_bps": 100}
+        members = [ARBITER.public_key, ARBITER_2.public_key]
+        return {"arbiter": "shared", "arbiters": members, "approvals_needed": 2, "network": "local", "fee_bps": 100}
 
     def reputation(self, _):
         return {"completed": 0, "disputed": 0, "missed": 0, "volume": "0"}
@@ -125,7 +126,7 @@ def database():
 def ctx(database, tmp_path):
     database.run(
         "truncate email_accounts, email_sign_ins, uses, payments, challenges, sessions, profiles, listings, terms, orders,"
-        " events, shipments, statements, sync_state, photos, evidence"
+        " events, shipments, statements, sync_state, photos, evidence, decisions"
     )
     chain = FakeChain()
     app = create_app(db=database, chain=chain, photos=Folder(tmp_path))
@@ -136,6 +137,7 @@ def ctx(database, tmp_path):
         profile = {"name": role, "role": role, "country": country, "city": "X", "about": ""}
         assert c.call("PUT", "/me", pair, json=profile).status_code == 200
     c.sign_in(ARBITER)
+    c.sign_in(ARBITER_2)
     c.sign_in(STRANGER)
     return c, chain, app
 
@@ -430,3 +432,95 @@ def test_each_side_can_only_add_so_much_evidence(ctx):
         photos = [upload(c, BUYER, n) for n in range(start, start + 4)]
         assert c.call("POST", path, BUYER, json={"photos": photos}).status_code == 201
     assert c.call("POST", path, BUYER, json={"photos": [upload(c, BUYER, 30)]}).status_code == 429
+
+
+APPROVAL = {"to_buyer": "5", "nonce": "-9007199254740993", "expires_ledger": 99,
+            "signature": base64.b64encode(b"s" * 64).decode()}
+
+
+def disputed_order(ctx):
+    c, chain, _ = ctx
+    order_id = chain.place(make_draft(c))
+    chain.move(order_id, "Disputed", updated_at=2)
+    return f"/orders/{order_id}"
+
+
+def test_only_arbiters_see_and_make_decisions(ctx):
+    c, chain, _ = ctx
+    path = disputed_order(ctx)
+    for pair, status in ((BUYER, 403), (SUPPLIER, 403), (STRANGER, 404), (ARBITER, 201)):
+        assert c.call("POST", path + "/decisions", pair, json=APPROVAL).status_code == status
+    seen = c.call("GET", path, ARBITER_2).json["decisions"]
+    assert [(d["author"], d["to_buyer"], d["nonce"]) for d in seen] == [
+        (ARBITER.public_key, "5", "-9007199254740993")]
+    assert "decisions" not in c.call("GET", path, BUYER).json
+
+
+def test_an_arbiter_has_one_decision_at_a_time_until_it_is_settled(ctx):
+    c, chain, _ = ctx
+    path = disputed_order(ctx)
+    for amount in ("5", "7"):
+        c.call("POST", path + "/decisions", ARBITER, json={**APPROVAL, "to_buyer": amount})
+    assert [d["to_buyer"] for d in c.call("GET", path, ARBITER).json["decisions"]] == ["7"]
+    chain.move(int(path.split("/")[-1]), "Resolved", updated_at=3)
+    assert c.call("POST", path + "/decisions", ARBITER, json=APPROVAL).status_code == 409
+
+
+@pytest.mark.parametrize("change", [
+    {"to_buyer": "-1"}, {"to_buyer": "9" * 30}, {"to_buyer": None}, {"nonce": str(2**63)},
+    {"signature": "short"}, {"signature": "c2hvcnQ="}, {"signature": None}, {"expires_ledger": "9"},
+])
+def test_broken_decisions_are_refused(ctx, change):
+    assert ctx[0].call("POST", disputed_order(ctx) + "/decisions", ARBITER,
+                       json={**APPROVAL, **change}).status_code == 400
+
+
+def test_arbiters_cannot_trade(ctx):
+    c, _, _ = ctx
+    listing = add_listing(c, SUPPLIER).json
+    profile = {"name": "a", "role": "buyer", "country": "Ghana", "city": "X", "about": ""}
+    assert c.call("PUT", "/me", ARBITER, json=profile).status_code == 200
+    r = c.call("POST", "/terms", ARBITER, json={
+        "listing_id": listing["id"], "quantity": 5, "delivery_days": 9, "inspection_days": 2, "deliver_to": "X"})
+    assert r.status_code == 403
+
+
+def test_the_agreement_says_how_many_arbiters_must_agree(ctx):
+    rules = json.loads(make_draft(ctx[0])["document"])["rules"]
+    assert any("2 of 2 must agree" in rule for rule in rules)
+
+
+def account_entry(account, thresholds, signers):
+    from types import SimpleNamespace as Obj
+    from stellar_sdk import xdr
+
+    entry = xdr.AccountEntry(
+        account.xdr_account_id(), xdr.Int64(1), xdr.SequenceNumber(xdr.Int64(1)), xdr.Uint32(0), None,
+        xdr.Uint32(0), xdr.String32(b""), xdr.Thresholds(bytes(thresholds)),
+        [xdr.Signer(xdr.SignerKey(xdr.SignerKeyType.SIGNER_KEY_TYPE_ED25519, ed25519=xdr.Uint256(s.raw_public_key())),
+                    xdr.Uint32(1)) for s in signers],
+        xdr.AccountEntryExt(0),
+    )
+    data = xdr.LedgerEntryData(xdr.LedgerEntryType.ACCOUNT, account=entry).to_xdr()
+    return Obj(entries=[Obj(xdr=data)])
+
+
+def test_arbiters_are_read_from_the_shared_account():
+    from sellar_api.chain import Chain
+
+    chain = Chain("local", "http://127.0.0.1:1", "", "x", "CDUKRYPDXYLJOOOUP76W3YOZSDNGNDKNPHOSNXTG5RFIDZPBW3GPB66H", "t")
+    people = [Keypair.random() for _ in range(3)]
+    server = chain.client.server
+    server.get_ledger_entries = lambda _: account_entry(ARBITER, (1, 0, 0, 0), [])
+    assert chain.arbiters(ARBITER.public_key) == ([ARBITER.public_key], 1)
+    chain._arbiters = None
+    server.get_ledger_entries = lambda _: account_entry(ARBITER, (0, 2, 2, 2), people)
+    shared = (sorted(p.public_key for p in people), 2)
+    assert chain.arbiters(ARBITER.public_key) == shared
+
+    def down(_):
+        raise ConnectionError
+
+    server.get_ledger_entries = down
+    chain._arbiters = (0, shared)
+    assert chain.arbiters(ARBITER.public_key) == shared

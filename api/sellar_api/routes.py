@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import json
@@ -293,6 +294,14 @@ def remove_listing(listing_id):
 # --- orders ----------------------------------------------------------------
 
 
+def dispute_rule():
+    config = current_app.chain.public_config()
+    needed, total = config["approvals_needed"], len(config["arbiters"])
+    if needed > 1:
+        return f"Disputes are decided by Sellar's arbiters, who may split the payment. {needed} of {total} must agree."
+    return "Disputes are decided by the Sellar arbiter, who may split the payment."
+
+
 @bp.post("/terms")
 @signed_in
 def create_terms():
@@ -304,6 +313,9 @@ def create_terms():
         raise ApiError("Complete your profile before ordering.", 403)
     if item["supplier"] == g.address:
         raise ApiError("You cannot order from yourself.")
+    # The contract only blocks the shared account, not the people behind it.
+    if is_arbiter(g.address) or is_arbiter(item["supplier"]):
+        raise ApiError("Arbiters can't buy or sell on Sellar.", 403)
     quantity = integer(data, "quantity", item["min_quantity"], 1_000_000)
     days = integer(data, "delivery_days", item["lead_days"], 90)
     inspection_days = integer(data, "inspection_days", 1, 14)
@@ -335,7 +347,7 @@ def create_terms():
                 "After shipment, either party may open a dispute until payment is released.",
                 "If the buyer does nothing, the supplier may claim payment once the deadline "
                 "and inspection period have both passed.",
-                "Disputes are decided by the Sellar arbiter, who may split the payment.",
+                dispute_rule(),
             ],
             # Makes the hash unguessable, so the public chain reveals nothing.
             "nonce": secrets.token_hex(16),
@@ -381,7 +393,7 @@ def orders_terms(orders):
 
 
 def is_arbiter(addr):
-    return bool(addr) and addr == current_app.chain.public_config()["arbiter"]
+    return bool(addr) and addr in current_app.chain.public_config()["arbiters"]
 
 
 def show_orders(orders):
@@ -476,7 +488,14 @@ def order(order_id):
         "select author, photo, caption, created_at as at from evidence where order_id = %s order by id",
         order_id,
     )
-    return jsonify(**show_full_order(found), fresh=fresh, statements=statements, evidence=evidence)
+    extra = {}
+    if judges(found):
+        extra["decisions"] = current_app.db.all(
+            "select author, to_buyer, nonce, expires_ledger, signature, created_at as at"
+            " from decisions where order_id = %s order by created_at",
+            order_id,
+        )
+    return jsonify(**show_full_order(found), fresh=fresh, statements=statements, evidence=evidence, **extra)
 
 
 @bp.post("/orders/<int:order_id>/shipment")
@@ -527,6 +546,47 @@ def add_statement(order_id):
             "body": text(body(), "text", 1000),
             "created_at": time.time(),
         },
+    )
+    return "", 201
+
+
+def judges(order):
+    """Nobody judges their own trade."""
+    return is_arbiter(g.address) and g.address not in (order["buyer"], order["supplier"])
+
+
+@bp.post("/orders/<int:order_id>/decisions")
+@signed_in
+def add_decision(order_id):
+    """Pass one arbiter's signed split to the others. Stellar checks it, not us."""
+    found, _ = party_order(order_id)
+    if not judges(found):
+        raise ApiError("Only arbiters can decide a dispute.", 403)
+    if not in_status(found, "Disputed"):
+        raise ApiError("This dispute has already been settled.", 409)
+    data = body()
+    try:
+        to_buyer, nonce = int(str(data["to_buyer"])), int(str(data["nonce"]))
+        signature = base64.b64decode(data["signature"], validate=True)
+    except (KeyError, TypeError, ValueError):
+        raise ApiError("That approval isn't complete.")
+    if not 0 <= to_buyer <= int(found["amount"]) or not -(2**63) <= nonce < 2**63 or len(signature) != 64:
+        raise ApiError("That approval isn't valid.")
+    current_app.db.insert(
+        "decisions",
+        {
+            "order_id": order_id,
+            "author": g.address,
+            "to_buyer": str(to_buyer),
+            "nonce": str(nonce),
+            "expires_ledger": integer(data, "expires_ledger", 1, 2**32 - 1),
+            "signature": base64.b64encode(signature).decode(),
+            "created_at": time.time(),
+        },
+        sql.SQL(
+            "on conflict (order_id, author) do update set to_buyer = excluded.to_buyer, nonce = excluded.nonce,"
+            " expires_ledger = excluded.expires_ledger, signature = excluded.signature, created_at = excluded.created_at"
+        ),
     )
     return "", 201
 

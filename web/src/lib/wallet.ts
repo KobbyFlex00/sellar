@@ -1,5 +1,5 @@
 import varial from "@stellar/varial-sdk";
-import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
+import { hash, Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { api } from "./api";
 
 export type Wallet = {
@@ -9,6 +9,8 @@ export type Wallet = {
   email?: string;
   signMessage(message: string): Promise<string>;
   signTransaction(xdr: string): Promise<{ signedTxXdr: string; signerAddress: string }>;
+  /** Sign an approval for the shared arbiter account. Takes and returns base64. */
+  signAuth?(preimage: string): Promise<string>;
 };
 export type DemoWallet = { label: string; hint: string; secret: string };
 
@@ -35,6 +37,9 @@ export function openDemo(demo: DemoWallet, passphrase: string): Wallet {
       const tx = TransactionBuilder.fromXDR(xdr, passphrase);
       tx.sign(pair);
       return { signedTxXdr: tx.toXDR(), signerAddress: address };
+    },
+    async signAuth(preimage) {
+      return base64(pair.sign(hash(Uint8Array.from(atob(preimage), (c) => c.charCodeAt(0)))));
     },
   };
 }
@@ -111,6 +116,11 @@ export async function openVarial(passphrase: string): Promise<Wallet> {
     },
     async signTransaction(xdr) {
       return check(await varial.signTransaction(xdr, opts));
+    },
+    async signAuth(preimage) {
+      const { signedAuthEntry } = check(await varial.signAuthEntry(preimage, opts));
+      if (!signedAuthEntry) throw new Error("Varial did not sign the approval.");
+      return signedAuthEntry;
     },
   };
 }

@@ -116,6 +116,19 @@ create table if not exists statements (
 );
 create index if not exists statements_order on statements (order_id, created_at);
 
+-- When several arbiters must agree: each one's latest signed split. Stellar checks
+-- the signatures, so a row here can't move money by itself.
+create table if not exists decisions (
+    order_id bigint not null,
+    author text not null,
+    to_buyer text not null,
+    nonce text not null, -- a signed 64-bit number, too big for JavaScript
+    expires_ledger bigint not null,
+    signature text not null,
+    created_at double precision not null,
+    primary key (order_id, author)
+);
+
 create table if not exists evidence (
     id bigint generated always as identity primary key,
     order_id bigint not null,

@@ -1,19 +1,20 @@
 import { Link } from "react-router";
 import { api, type Order } from "../lib/api";
 import { formatMoney, shortNumber } from "../lib/money";
-import { needsAttention, roleOf } from "../lib/trade";
+import { deadlineFor, needsAttention, roleOf } from "../lib/trade";
 import { useSession } from "../session";
-import { Loading, Notice, place, StatusTag, useLoad } from "../ui/parts";
+import { Deadline, Loading, Notice, place, StatusTag, useLoad } from "../ui/parts";
 import { NeedsSignIn } from "../ui/SignIn";
 
-function List({ title, orders, me, arbiter }: { title: string; orders: Order[]; me: string; arbiter: string }) {
+function List({ title, orders, me, arbiters }: { title: string; orders: Order[]; me: string; arbiters: string[] }) {
   if (!orders.length) return null;
   return (
     <section className="mt-8">
       <h2 className="text-xl">{title}</h2>
       <ul className="panel mt-3 divide-y divide-line">
         {orders.map((o) => {
-          const role = roleOf(o, me, arbiter);
+          const role = roleOf(o, me, arbiters);
+          const warning = deadlineFor(o, role, Date.now() / 1000);
           const other = role === "buyer" ? o.supplier_profile : o.buyer_profile;
           return (
             <li key={o.id}>
@@ -24,6 +25,7 @@ function List({ title, orders, me, arbiter }: { title: string; orders: Order[]; 
                   {role === "arbiter" ? "Dispute to decide" : `${role === "buyer" ? "Buying from" : "Selling to"} ${other.name ?? "unnamed trader"}, ${place(other)}`}
                 </span>
                 <StatusTag status={o.status} />
+                {warning && <span className="col-span-2"><Deadline warning={warning} /></span>}
               </Link>
             </li>
           );
@@ -43,9 +45,12 @@ export function Trades() {
   if (error && !data) return <Notice>{error}</Notice>;
   if (!data) return <Loading what="your trades" />;
   const now = Date.now() / 1000;
-  const waiting = (o: Order) => needsAttention(o, roleOf(o, wallet.address, config!.arbiter), now);
+  const waiting = (o: Order) => needsAttention(o, roleOf(o, wallet.address, config!.arbiters), now);
+  // The nearest deadline comes first.
+  const due = (o: Order) => deadlineFor(o, roleOf(o, wallet.address, config!.arbiters), now)?.by ?? Infinity;
+  const soonest = (a: Order, b: Order) => (due(a) === due(b) ? 0 : due(a) - due(b));
   const closed = (o: Order) => ["Released", "Refunded", "Resolved"].includes(o.status);
-  const shared = { me: wallet.address, arbiter: config!.arbiter };
+  const shared = { me: wallet.address, arbiters: config!.arbiters };
   return (
     <>
       <h1 className="text-4xl">My trades</h1>
@@ -53,7 +58,7 @@ export function Trades() {
       {data.orders.length === 0 && (
         <div className="mt-6"><Notice kind="info">No trades yet. <Link to="/" className="underline">Find something to buy</Link>, or <Link to="/sell" className="underline">list a product</Link>.</Notice></div>
       )}
-      <List title="Waiting on you" orders={data.orders.filter(waiting)} {...shared} />
+      <List title="Waiting on you" orders={data.orders.filter(waiting).sort(soonest)} {...shared} />
       <List title="In progress" orders={data.orders.filter((o) => !waiting(o) && !closed(o))} {...shared} />
       <List title="Closed" orders={data.orders.filter(closed)} {...shared} />
     </>

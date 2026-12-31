@@ -1,5 +1,6 @@
 import type { Order, ShipmentDetails } from "../lib/api";
 import { formatMoney, shortNumber } from "../lib/money";
+import { trackingLink } from "../lib/tracking";
 import { About } from "./Pay";
 import { place, Row, ShippingMark, StatusTag } from "./parts";
 
@@ -48,10 +49,17 @@ export function Payout({ order }: { order: Order }) {
 
 export function Shipment({ document }: { document: string }) {
   const s: ShipmentDetails = JSON.parse(document);
+  const link = trackingLink(s.carrier, s.tracking);
   return (
     <dl>
       <Row label="Carrier">{s.carrier}</Row>
-      <Row label="Tracking">{s.tracking}</Row>
+      <Row label="Tracking">
+        {s.tracking}
+        {link
+          ? <a className="block text-brand underline underline-offset-2" target="_blank" rel="noreferrer" href={link.href}>Check it on {link.site}</a>
+          : <span className="block text-sm text-muted">We don't have a tracking page for this, so ask the carrier directly.</span>}
+        <span className="block text-sm text-muted">The supplier typed this in. Check that the dates and places match your order.</span>
+      </Row>
       {s.note && <Row label="Note">{s.note}</Row>}
       {!!s.photos?.length && <Row label="Proof">{s.photos.length === 1 ? "1 photo" : `${s.photos.length} photos`}, shown only to the people on this trade</Row>}
     </dl>

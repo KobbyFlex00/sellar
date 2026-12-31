@@ -52,6 +52,8 @@ export type Order = {
   supplier_profile: Profile;
 };
 export type Evidence = { author: string; photo: string; caption: string; at: number };
+/** One arbiter's signature on a split. `to_buyer` and `nonce` are too big for a number. */
+export type Decision = { author: string; to_buyer: string; nonce: string; expires_ledger: number; signature: string; at: number };
 /** `photos` is missing from shipments and agreements made before photos existed. */
 export type ShipmentDetails = { carrier: string; tracking: string; note: string; photos?: string[] };
 export type ChainEvent = { status: Status; tx_hash: string; ledger: number; at: string };
@@ -62,6 +64,8 @@ export type FullOrder = Order & {
   events: ChainEvent[];
   statements?: { author: string; text: string; at: number }[];
   evidence?: Evidence[];
+  /** Only sent to arbiters. */
+  decisions?: Decision[];
   fresh: boolean;
 };
 export type Draft = {
@@ -96,6 +100,9 @@ export type Config = {
   escrow_id: string;
   token_id: string;
   arbiter: string;
+  /** The people behind the arbiter account, and how many must agree. */
+  arbiters: string[];
+  approvals_needed: number;
   fee_bps: number;
   countries: Country[];
   /** Email accounts and test payments are switched on. */
