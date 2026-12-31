@@ -15,6 +15,12 @@ LOCK = 7355273  # any fixed number: stops two servers creating tables at once
 
 class Database:
     def __init__(self, url):
+        import os
+
+        parts = conninfo_to_dict(url)
+        host = parts.get("host", "")
+        if os.environ.get("VERCEL") and "sslmode" not in parts and host not in ("127.0.0.1", "localhost"):
+            url = make_conninfo(url, sslmode="require")
         self.pool = ConnectionPool(
             url,
             # Nothing is held open while idle, so a free Neon database can sleep.
@@ -52,6 +58,16 @@ class Database:
                 conn.execute("select pg_advisory_xact_lock(%s, %s)", (LOCK, place))
             yield place
 
+    @contextmanager
+    def lock_key(self, name):
+        """Serialize work for a single named key (for example one custodial wallet)."""
+        import hashlib
+
+        key_id = int.from_bytes(hashlib.sha256(name.encode("utf-8")).digest()[:8], "big", signed=True)
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("select pg_advisory_xact_lock(%s)", (key_id,))
+            yield
+
     def all(self, query, *args):
         with self.pool.connection() as conn:
             return conn.execute(query, args).fetchall()
@@ -74,13 +90,19 @@ class Database:
         )
         return self.run(query, *row.values())
 
-    def upsert(self, table, key, row, where=""):
+    def upsert(self, table, key, row, where=None):
         """Insert, or replace the row with the same key."""
         changes = sql.SQL(", ").join(
             sql.SQL("{0} = excluded.{0}").format(sql.Identifier(c)) for c in row if c != key
         )
+        if where is None:
+            clause = sql.SQL("")
+        elif isinstance(where, sql.Composable):
+            clause = where
+        else:
+            raise TypeError("upsert where clause must be a psycopg.sql.Composable")
         conflict = sql.SQL("on conflict ({}) do update set {} {}").format(
-            sql.Identifier(key), changes, sql.SQL(where)
+            sql.Identifier(key), changes, clause
         )
         return self.insert(table, row, conflict)
 

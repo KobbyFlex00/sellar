@@ -7,10 +7,11 @@ const WORDS: Record<Status, string> = {
 };
 
 export function TxLink({ config, hash }: { config: Config; hash: string }) {
-  if (config.network !== "testnet") return <code className="text-sm" title={hash}>{short(hash)}</code>;
+  if (config.network === "local") return <code className="text-sm" title={hash}>{short(hash)}</code>;
+  const net = config.network === "testnet" ? "testnet" : "public";
   return (
     <a className="text-brand underline underline-offset-2" target="_blank" rel="noreferrer"
-      href={`https://stellar.expert/explorer/testnet/tx/${hash}`}>View transaction {short(hash)}</a>
+      href={`https://stellar.expert/explorer/${net}/tx/${hash}`}>View transaction {short(hash)}</a>
   );
 }
 

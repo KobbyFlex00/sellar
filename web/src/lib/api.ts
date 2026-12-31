@@ -115,6 +115,14 @@ export function setExpiredHandler(handler: () => void) {
   onExpired = handler;
 }
 
+/** Revoke a session token on the server without triggering expired-session recursion. */
+export async function logout(savedToken: string): Promise<void> {
+  await fetch(BASE + "/auth/logout", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${savedToken}` },
+  }).catch(() => undefined);
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);

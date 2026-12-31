@@ -20,6 +20,7 @@ if __name__ == "__main__":
 
 from sellar_api import create_app  # noqa: E402  (needs the environment first)
 
+logging.getLogger("sellar.security").setLevel(logging.INFO)
 app = create_app()
 
 if __name__ == "__main__":

@@ -40,6 +40,10 @@ ALLOWED = {
 
 
 PARTNERS = 6  # payments that can be sent at the same time
+MAX_TX_FEE = 5_000_000  # 0.5 XLM ceiling covers Soroban resource fees without allowing wallet drain
+MAX_TX_WINDOW_SECS = 3600
+MAX_XDR_LEN = 32_768
+CALLER_FIRST_ARG = frozenset({"create_order", "cancel", "dispute"})
 
 
 class NothingMoved(Exception):
@@ -56,21 +60,72 @@ def patiently(ask, waits=(1, 2, 4)):
     return ask()
 
 
+def _check_auth_entries(entries, escrow_id):
+    """Reject any Soroban authorization entry whose root call leaves our escrow contract."""
+    for entry in entries or ():
+        root = entry.root_invocation
+        fn = getattr(root, "function", None)
+        contract_fn = getattr(fn, "contract_fn", None)
+        if contract_fn is None:
+            return False
+        target = Address.from_xdr_sc_address(contract_fn.contract_address).address
+        name = contract_fn.function_name.sc_symbol.decode()
+        if target != escrow_id or name not in ALLOWED:
+            return False
+    return True
+
+
+def _check_caller_arg(name, args, address):
+    """When create_order/cancel/dispute passes an Address first, it must belong to this user."""
+    if name not in CALLER_FIRST_ARG or not args:
+        return True
+    first = args[0]
+    if first.address is None:
+        return True
+    try:
+        caller = Address.from_xdr_sc_address(first.address).address
+    except Exception:
+        return False
+    return caller == address
+
+
 def check_transaction(xdr, passphrase, address, escrow_id):
-    """Only sign one call, by this person, to our escrow contract."""
+    """Only sign one safe, unsigned call by this person to our escrow contract."""
     refused = ApiError("Sellar can't sign that.", 400)
+    if not isinstance(xdr, str) or not xdr or len(xdr) > MAX_XDR_LEN:
+        raise refused
     try:
         envelope = TransactionEnvelope.from_xdr(xdr, passphrase)
+        if envelope.signatures:
+            raise refused
         tx = envelope.transaction
         (operation,) = tx.operations
         call = operation.host_function.invoke_contract if isinstance(operation, InvokeHostFunction) else None
         contract = Address.from_xdr_sc_address(call.contract_address).address
         name = call.function_name.sc_symbol.decode()
+        args = list(call.args or ())
+        auth_entries = list(getattr(operation.host_function, "auth", None) or ()) + list(getattr(operation, "auth", None) or ())
+    except ApiError:
+        raise
     except Exception:
         raise refused from None
     if tx.source.account_id != address or (operation.source and operation.source.account_id != address):
         raise refused
     if contract != escrow_id or name not in ALLOWED:
+        raise refused
+    if tx.fee <= 0 or tx.fee > MAX_TX_FEE:
+        raise refused
+    tb = tx.preconditions.time_bounds if tx.preconditions else None
+    now = int(time.time())
+    if tb is None or tb.max_time <= 0 or tb.max_time < tb.min_time:
+        raise refused
+    if tb.max_time > now + MAX_TX_WINDOW_SECS:
+        raise refused
+    if tb.min_time > 0 and (tb.max_time - tb.min_time) > MAX_TX_WINDOW_SECS:
+        raise refused
+    if not _check_auth_entries(auth_entries, escrow_id):
+        raise refused
+    if not _check_caller_arg(name, args, address):
         raise refused
     return envelope
 
@@ -101,7 +156,10 @@ class Easy:
                 return None
             path = Path(env["EASY_FILE"])
             if not path.exists():
-                path.write_text(json.dumps({"key": random(SecretBox.KEY_SIZE).hex()}), encoding="utf-8")
+                payload = json.dumps({"key": random(SecretBox.KEY_SIZE).hex()}).encode("utf-8")
+                fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(payload)
             key = json.loads(path.read_text(encoding="utf-8"))["key"]
         return cls(
             env["STELLAR_NETWORK"], env["STELLAR_RPC_URL"], env["STELLAR_PASSPHRASE"],

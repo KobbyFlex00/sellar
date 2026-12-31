@@ -362,3 +362,41 @@ def test_failed_and_uncertain_payments_are_recorded_honestly(app):
     app.easy.error = TimeoutError()
     assert "can't tell yet" in who.pay("in", 5, "Mobile money")[1].json["error"]
     assert [p["status"] for p in who.call("GET", "/payments").json] == ["unknown", "failed", "failed"]
+
+
+def test_check_transaction_rejects_fee_drain_presigned_timebounds_and_spoofed_caller():
+    me, other = Keypair.random(), Keypair.random()
+    check = lambda xdr: check_transaction(xdr, PASSPHRASE, me.public_key, ESCROW)
+
+    high_fee = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE, base_fee=6_000_000).set_timeout(60)
+    high_fee.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(high_fee.build().to_xdr())
+
+    presigned = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE).set_timeout(60)
+    presigned.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    env = presigned.build()
+    env.sign(me)
+    with pytest.raises(ApiError):
+        check(env.to_xdr())
+
+    no_timeout = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE)
+    no_timeout.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(no_timeout.build().to_xdr())
+
+    spoofed = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE).set_timeout(60)
+    spoofed.append_invoke_contract_function_op(ESCROW, "cancel", [scval.to_address(other.public_key), scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(spoofed.build().to_xdr())
+
+
+def test_rates_rejects_extreme_rate_jumps():
+    now = time.time()
+    bad_world = dict(WORLD, GHS=Decimal("9999"))
+    calls = iter([(WORLD, now, now), (bad_world, now, now)])
+    rates = Rates(lambda: next(calls))
+    assert rates.all()[0]["GHS"] == Decimal("10.55")
+    rates.next_try = 0
+    assert rates.all()[0]["GHS"] == Decimal("10.55")
+

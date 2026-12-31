@@ -36,7 +36,7 @@ const keys = existsSync(keyFile)
   ? JSON.parse(readFileSync(keyFile, "utf8"))
   : Object.fromEntries(people.map((p) => [p, Keypair.random().secret()]));
 mkdirSync(dirname(keyFile), { recursive: true });
-writeFileSync(keyFile, JSON.stringify(keys, null, 2));
+writeFileSync(keyFile, JSON.stringify(keys, null, 2), { mode: 0o600 });
 const pair = (who) => Keypair.fromSecret(keys[who]);
 
 for (const who of people) {

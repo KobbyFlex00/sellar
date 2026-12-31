@@ -430,3 +430,41 @@ def test_each_side_can_only_add_so_much_evidence(ctx):
         photos = [upload(c, BUYER, n) for n in range(start, start + 4)]
         assert c.call("POST", path, BUYER, json={"photos": photos}).status_code == 201
     assert c.call("POST", path, BUYER, json={"photos": [upload(c, BUYER, 30)]}).status_code == 429
+
+
+def test_logout_revokes_session_immediately(ctx):
+    c, _, _ = ctx
+    assert c.call("GET", "/me", BUYER).status_code == 200
+    assert c.call("POST", "/auth/logout", BUYER).status_code == 204
+    assert c.call("GET", "/me", BUYER).status_code == 401
+    assert c.call("POST", "/auth/logout", BUYER).status_code == 401
+
+
+def test_security_headers_and_challenge_timestamps(ctx):
+    c, _, _ = ctx
+    r = c.http.post("/api/auth/challenge", json={"address": BUYER.public_key})
+    assert r.status_code == 200
+    assert "Issued:" in r.json["message"] and "Expires:" in r.json["message"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+def test_malformed_photo_digest_is_rejected(ctx):
+    c, chain, _ = ctx
+    oid = chain.place(make_draft(c))
+    assert c.http.get("/api/photos/not-a-hash").status_code == 404
+    assert c.call("GET", f"/orders/{oid}/photos/not-a-hash", BUYER).status_code == 404
+
+
+def test_core_api_rate_limit_applies_when_hosted(ctx, monkeypatch):
+    from sellar_api import money_routes
+
+    c, _, _ = ctx
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setitem(money_routes.LIMITS, "auth_challenge", (2, 10))
+    headers = {"X-Real-IP": "203.0.113.10"}
+    ask = lambda: c.http.post("/api/auth/challenge", json={"address": BUYER.public_key}, headers=headers).status_code
+    assert [ask(), ask(), ask()] == [200, 200, 429]
+

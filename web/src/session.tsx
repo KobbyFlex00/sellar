@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Config, type Country, type Profile, setExpiredHandler, setToken } from "./lib/api";
+import { api, type Config, type Country, logout, type Profile, setExpiredHandler, setToken } from "./lib/api";
 import { balance as readBalance } from "./lib/chain";
 import { about as aboutLocal, guessCountry } from "./lib/currency";
 import { demoWallets, onPhone, openDemo, openEmail, openVarial, thisBrowser, type Wallet } from "./lib/wallet";
@@ -81,6 +81,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setWallet(null);
     setProfile(null);
     setBalance(null);
+    if (saved?.token) void logout(saved.token);
   }, []);
 
   useEffect(() => {

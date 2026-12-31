@@ -14,11 +14,14 @@ type Check = { label: string; ok: boolean };
 
 /** Runs in the reader's browser against the network, not on Sellar's server. */
 async function verify(order: FullOrder, chain: ChainOrder): Promise<Check[]> {
-  const terms: Terms = JSON.parse(order.document!);
+  if (!order.document) {
+    return [{ label: "The agreement is missing for this order", ok: false }];
+  }
+  const terms: Terms = JSON.parse(order.document);
   const paid = chain.paid_supplier + chain.paid_buyer + chain.paid_fee;
   const closed = ["Released", "Refunded", "Resolved"].includes(chain.status);
   const checks: Check[] = [
-    { label: "The agreement is exactly what the buyer signed", ok: (await sha256Hex(order.document!)) === chain.terms_hash },
+    { label: "The agreement is exactly what the buyer signed", ok: (await sha256Hex(order.document)) === chain.terms_hash },
     { label: "The buyer and supplier match the contract", ok: terms.buyer.address === chain.buyer && terms.supplier.address === chain.supplier },
     { label: "The price matches the amount locked in escrow", ok: parseMoney(terms.total) === chain.amount },
     {
