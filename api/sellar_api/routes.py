@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from decimal import Decimal
@@ -9,12 +10,16 @@ from decimal import Decimal
 from flask import Blueprint, Response, current_app, g, jsonify, request
 from psycopg import sql
 
-from .auth import current_address, new_challenge, signed_in, verify_challenge
+from .auth import bearer_token, current_address, end_session, new_challenge, signed_in, verify_challenge
 from .countries import COUNTRIES
+from .limits import limit
+from .security_log import log_security_event
 from .sync import terms_match
 from .validate import (
     STROOPS, ApiError, address, choice, clean_jpeg, hashes, integer, iso, money, plain, text,
 )
+
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 bp = Blueprint("api", __name__)
 
@@ -86,14 +91,24 @@ def config():
 
 @bp.post("/auth/challenge")
 def challenge():
+    limit("auth_challenge")
     return jsonify(new_challenge(current_app.db, body().get("address")))
 
 
 @bp.post("/auth/verify")
 def verify():
+    limit("auth_verify")
     data = body()
     result = verify_challenge(current_app.db, data.get("nonce"), data.get("signature"))
     return jsonify(**result, profile=public_profile(result["address"]))
+
+
+@bp.post("/auth/logout")
+@signed_in
+def logout():
+    end_session(current_app.db, bearer_token())
+    log_security_event("auth.logout", "ok", actor=g.address)
+    return "", 204
 
 
 # --- profiles --------------------------------------------------------------
@@ -117,6 +132,7 @@ def update_me():
         "role": choice(data, "role", ("buyer", "supplier")),
     }
     current_app.db.upsert("profiles", "address", {"address": g.address, **profile})
+    log_security_event("profile.update", "ok", actor=g.address, role=profile["role"])
     return jsonify(public_profile(g.address))
 
 
@@ -170,23 +186,31 @@ def upload_photo():
         g.address, time.time() - 86_400,
     )
     if recent["n"] >= DAILY_PHOTOS:
+        log_security_event("rate_limit", "rate_limited", actor=g.address, kind="photos")
         raise ApiError("You've added a lot of photos today. Try again tomorrow.", 429)
-    if db.one("select coalesce(sum(size), 0) as n from photos")["n"] >= MAX_STORED_BYTES:
-        raise ApiError("Photo storage is full, so new photos can't be added right now.", 507)
     data = clean_jpeg(request.get_data())
     digest = hashlib.sha256(data).hexdigest()
-    current_app.photos.put(digest, data)
+    already_stored = db.one("select 1 from photos where hash = %s limit 1", digest)
+    if not already_stored:
+        stored = db.one("select coalesce(sum(size), 0) as n from (select distinct on (hash) size from photos) p")["n"]
+        if stored >= MAX_STORED_BYTES:
+            log_security_event("photo.upload", "denied", actor=g.address, reason="storage_full")
+            raise ApiError("Photo storage is full, so new photos can't be added right now.", 507)
+        current_app.photos.put(digest, data)
     db.insert(
         "photos",
         {"hash": digest, "owner": g.address, "size": len(data), "created_at": time.time()},
         sql.SQL("on conflict do nothing"),
     )
+    log_security_event("photo.upload", "ok", actor=g.address, size=len(data))
     return jsonify(hash=digest), 201
 
 
 @bp.get("/photos/<digest>")
 def listing_photo(digest):
     """Product photos are public. Evidence is not, and is served per order below."""
+    if not SHA256_HEX.fullmatch(digest):
+        raise ApiError("Photo not found.", 404)
     if not current_app.db.one("select 1 from listings where photos @> array[%s] limit 1", digest):
         raise ApiError("Photo not found.", 404)
     return send_photo(digest, "public, max-age=31536000, s-maxage=31536000, immutable")
@@ -233,7 +257,7 @@ def listings():
         where += " and (strpos(lower(title), %s) > 0 or strpos(lower(description), %s) > 0)"
         args += [words, words]
     items = current_app.db.all(
-        f"select * from listings where {where} order by created_at desc limit 100", *args
+        f"select * from listings where {where} order by created_at desc limit 100", *args  # nosec B608 - only fixed text is joined
     )
     return jsonify(show_listings(items))
 
@@ -247,6 +271,7 @@ def listing(listing_id):
 @bp.post("/listings")
 @signed_in
 def create_listing():
+    limit("listing")
     if public_profile(g.address)["role"] != "supplier":
         raise ApiError("Set up a supplier profile before listing products.", 403)
     data = body()
@@ -265,6 +290,7 @@ def create_listing():
         "created_at": time.time(),
     }
     current_app.db.insert("listings", item)
+    log_security_event("listing.create", "ok", actor=g.address, listing_id=item["id"])
     return jsonify(show_listing(item)), 201
 
 
@@ -272,22 +298,27 @@ def create_listing():
 @signed_in
 def update_listing_photos(listing_id):
     """Orders already placed keep the photos in their agreement."""
+    limit("listing")
     item = find_listing(listing_id)
     if item["supplier"] != g.address:
+        log_security_event("access.denied", "denied", actor=g.address, listing_id=listing_id)
         raise ApiError("Listing not found.", 404)
     photos = own_photos(body(), 1, MAX_PHOTOS)
     current_app.db.run("update listings set photos = %s where id = %s", photos, listing_id)
+    log_security_event("listing.photos_update", "ok", actor=g.address, listing_id=listing_id)
     return jsonify(show_listing({**item, "photos": photos}))
 
 
 @bp.delete("/listings/<listing_id>")
 @signed_in
 def remove_listing(listing_id):
+    limit("listing")
     done = current_app.db.run(
         "update listings set active = false where id = %s and supplier = %s", listing_id, g.address
     )
     if not done:
         raise ApiError("Listing not found.", 404)
+    log_security_event("listing.delete", "ok", actor=g.address, listing_id=listing_id)
     return "", 204
 
 
@@ -306,6 +337,7 @@ def dispute_rule():
 @signed_in
 def create_terms():
     """Write up the agreement. The buyer's wallet then locks its hash on-chain."""
+    limit("terms")
     data = body()
     item = find_listing(data.get("listing_id"))
     buyer = public_profile(g.address)
@@ -367,6 +399,7 @@ def create_terms():
         "created_at": time.time(),
     }
     current_app.db.insert("terms", terms)
+    log_security_event("terms.create", "ok", actor=g.address, listing_id=item["id"], amount=terms["amount"])
     return (
         jsonify(
             document=document,
@@ -453,12 +486,14 @@ def party_order(order_id):
     if not allowed and is_arbiter(g.address):
         allowed = order["status"] in ("Disputed", "Resolved")
     if not allowed:
+        log_security_event("access.denied", "denied", actor=g.address, order_id=order_id)
         raise ApiError("Order not found.", 404)
     return order, fresh
 
 
 @bp.post("/sync")
 def sync():
+    limit("sync")
     return jsonify(fresh=current_app.syncer.run(force=bool(current_address())))
 
 
@@ -470,7 +505,7 @@ def orders():
     if is_arbiter(g.address):
         where += " or status = 'Disputed'"
     found = current_app.db.all(
-        f"select * from orders where {where} order by created_at desc limit 200", g.address, g.address
+        f"select * from orders where {where} order by created_at desc limit 200", g.address, g.address  # nosec B608 - only fixed text is joined
     )
     return jsonify(orders=show_orders(found), fresh=fresh)
 
@@ -502,8 +537,10 @@ def order(order_id):
 @signed_in
 def add_shipment(order_id):
     """Save shipment details and return the hash the supplier will sign."""
+    limit("order_write")
     found, _ = find_order(order_id)
     if g.address != found["supplier"]:
+        log_security_event("access.denied", "denied", actor=g.address, order_id=order_id, action="shipment")
         raise ApiError("Only the supplier can add shipment details.", 403)
     if not in_status(found, "Accepted"):
         raise ApiError("This order is not waiting for shipment.", 409)
@@ -523,6 +560,7 @@ def add_shipment(order_id):
     current_app.db.insert(
         "shipments", {"order_id": order_id, "shipment_hash": digest, "document": document}
     )
+    log_security_event("order.shipment", "ok", actor=g.address, order_id=order_id)
     return jsonify(document=document, shipment_hash=digest), 201
 
 
@@ -530,6 +568,7 @@ def add_shipment(order_id):
 @signed_in
 def add_statement(order_id):
     """Each side's account of a dispute, for the arbiter to read."""
+    limit("order_write")
     found, _ = party_order(order_id)
     if not in_status(found, "Shipped", "Disputed"):
         raise ApiError("Statements can only be added while a dispute is possible.", 409)
@@ -547,6 +586,7 @@ def add_statement(order_id):
             "created_at": time.time(),
         },
     )
+    log_security_event("order.statement", "ok", actor=g.address, order_id=order_id)
     return "", 201
 
 
@@ -559,8 +599,10 @@ def judges(order):
 @signed_in
 def add_decision(order_id):
     """Pass one arbiter's signed split to the others. Stellar checks it, not us."""
+    limit("order_write")
     found, _ = party_order(order_id)
     if not judges(found):
+        log_security_event("access.denied", "denied", actor=g.address, order_id=order_id, action="decision")
         raise ApiError("Only arbiters can decide a dispute.", 403)
     if not in_status(found, "Disputed"):
         raise ApiError("This dispute has already been settled.", 409)
@@ -595,8 +637,10 @@ def add_decision(order_id):
 @signed_in
 def add_evidence(order_id):
     """Photos from either side: what arrived, a waybill, a delivery receipt."""
+    limit("order_write")
     found, _ = party_order(order_id)
     if g.address not in (found["buyer"], found["supplier"]):
+        log_security_event("access.denied", "denied", actor=g.address, order_id=order_id, action="evidence")
         raise ApiError("Only the buyer and supplier can add evidence.", 403)
     if not in_status(found, "Shipped", "Disputed"):
         raise ApiError("Evidence can only be added after shipping and before the payment is settled.", 409)
@@ -620,6 +664,7 @@ def add_evidence(order_id):
             },
             sql.SQL("on conflict do nothing"),
         )
+    log_security_event("order.evidence", "ok", actor=g.address, order_id=order_id, count=len(photos))
     return "", 201
 
 
@@ -627,8 +672,17 @@ def add_evidence(order_id):
 @signed_in
 def order_photo(order_id, digest):
     """Evidence, for the people on the order and, in a dispute, the arbiter."""
+    if not SHA256_HEX.fullmatch(digest):
+        raise ApiError("Photo not found.", 404)
     found, _ = party_order(order_id)
-    shipment = show_full_order(found)["shipment"]
+    shipment = None
+    if found["shipment_hash"]:
+        row = current_app.db.one(
+            "select document from shipments where order_id = %s and shipment_hash = %s",
+            order_id,
+            found["shipment_hash"],
+        )
+        shipment = row["document"] if row else None
     shown = digest in json.loads(shipment).get("photos", []) if shipment else False
     if not shown and not current_app.db.one(
         "select 1 from evidence where order_id = %s and photo = %s", order_id, digest
@@ -643,5 +697,6 @@ def receipt(order_id, key):
     found, fresh = find_order(order_id)
     terms = orders_terms([found]).get(order_id)
     if not terms or not hmac.compare_digest(terms["receipt_key"].encode(), key.encode()):
+        log_security_event("access.denied", "denied", order_id=order_id, reason="bad_receipt_key")
         raise ApiError("Receipt not found.", 404)
     return jsonify(**show_full_order(found), fresh=fresh)

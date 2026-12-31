@@ -45,7 +45,21 @@ def create_app(db=None, chain=None, photos=None, easy=None, rates=None):
     # Only needed when the website is on a different address from the API.
     origins = os.environ.get("WEB_ORIGINS", "").replace(",", " ").split()
     if origins:
-        CORS(app, origins=origins)
+        CORS(
+            app,
+            origins=origins,
+            methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+
+    @app.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.errorhandler(ApiError)
     def api_error(err):

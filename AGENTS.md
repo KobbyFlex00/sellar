@@ -11,7 +11,9 @@ The owner can give any agent a different job. The owner decides what is merged.
 
 ## Before you change code
 
-- Run `git fetch` and start a new branch from the latest `origin/main`. Work based on
+- For new work, run `git fetch` and start a branch from the latest `origin/main`. To fix
+  an open pull request, continue on its own branch. Bring in `main` again before asking
+  for a review. Work based on
   an old copy can silently undo newer features.
 - Check the open pull requests. If one already covers the task, review it instead of
   writing a second version.
@@ -20,14 +22,14 @@ The owner can give any agent a different job. The owner decides what is merged.
   the owner asks. One agent writes to a branch at a time.
 - Run the tests listed in `README.md`. In the pull request, say what you ran, the
   results and what you could not run.
-- Never commit or print secrets: `EASY_KEY`, database addresses, `.env` files or
-  anything in `.sellar/`.
+- Never commit or print secrets: `EASY_KEY`, database addresses, private `.env` files or
+  anything in `.sellar/`. `web/.env.production` and `api/testnet.env` are public settings.
 
 ## Code Review Rules
 
 ### How to review
 
-- Review the latest commit, and read the code that calls the changed lines.
+- Review the whole pull request at its newest commit, name that commit, and read the code that calls the changed lines.
 - Report a problem only with proof: a failing test, or exact steps and lines. Label
   anything else "Not confirmed", and say what you did not check.
 - Do not change code, push, merge or approve while reviewing.
@@ -56,7 +58,7 @@ The owner can give any agent a different job. The owner decides what is merged.
   supplier, and for arbiters once it is disputed. A receipt also opens with its
   private link.
 - Emails, keys, sign-in codes and raw network addresses must not appear in logs,
-  errors, replies or the database.
+  errors, replies or the database. The test version shows sign-in codes on purpose.
 
 ### Known limits of this demo
 

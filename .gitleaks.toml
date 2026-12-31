@@ -1,0 +1,18 @@
+title = "Sellar gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "stellar-secret-key"
+description = "Stellar Ed25519 secret seed (S...)"
+regex = '''\bS[A-Z2-7]{55}\b'''
+entropy = 3.5
+
+[allowlist]
+description = "Intentional throwaway Stellar Testnet demo wallets documented in README.md"
+paths = [
+  '''^web/\.env\.production$''',
+]
+# Contract addresses (C...) are public.
+regexes = ['''\bC[A-Z2-7]{55}\b''']

@@ -11,7 +11,7 @@ from stellar_sdk import Account, Asset, Keypair, Network, TransactionBuilder, sc
 from test_api import BUYER, FakeChain, database  # noqa: F401
 
 from sellar_api import create_app
-from sellar_api import money_routes
+from sellar_api import limits, money_routes
 from sellar_api.auth import digest
 from sellar_api.countries import COUNTRIES, decimals
 from sellar_api.easy import Easy, NothingMoved, check_transaction, patiently
@@ -173,7 +173,7 @@ def test_the_email_address_is_never_stored_or_shown(app):
 
 
 def test_each_visitor_and_the_whole_site_have_daily_limits(app, monkeypatch):
-    monkeypatch.setitem(money_routes.LIMITS, "account", (2, 3))
+    monkeypatch.setitem(limits.LIMITS, "account", (2, 3, 86_400))
     for n in range(4):
         Person(app, f"home{n}@b.co")  # no limits on your own computer
     monkeypatch.setenv("VERCEL", "1")
@@ -189,7 +189,7 @@ def test_each_visitor_and_the_whole_site_have_daily_limits(app, monkeypatch):
     assert "1.1.1.1" not in str(app.db.all("select * from uses"))
     app.db.run("update uses set at = at - 86401")
     assert join("later@b.co", "1.1.1.1") == 200
-    monkeypatch.setitem(money_routes.LIMITS, "payment", (1, 9))
+    monkeypatch.setitem(limits.LIMITS, "payment", (1, 9, 86_400))
     who = Person(app, "pay@b.co", "Ghana")
     assert [who.pay("in", 5, "Mobile money")[1].status_code for _ in range(2)] == [201, 429]
     assert len(app.easy.moved) == 1
@@ -249,8 +249,11 @@ def test_everything_is_off_unless_switched_on(database, tmp_path, monkeypatch): 
 
 
 def transaction(pair, contract=ESCROW, name="accept", extra=False, source=None):
+    args = [scval.to_uint64(1)]
+    if name in ("create_order", "cancel", "dispute"):
+        args.insert(0, scval.to_address(pair.public_key))  # these say who is asking
     b = TransactionBuilder(Account(pair.public_key, 1), PASSPHRASE).set_timeout(60)
-    b.append_invoke_contract_function_op(contract, name, [scval.to_uint64(1)], source=source)
+    b.append_invoke_contract_function_op(contract, name, args, source=source)
     if extra:
         b.append_payment_op(BUYER.public_key, Asset.native(), "1")
     return b.build().to_xdr()
@@ -362,3 +365,50 @@ def test_failed_and_uncertain_payments_are_recorded_honestly(app):
     app.easy.error = TimeoutError()
     assert "can't tell yet" in who.pay("in", 5, "Mobile money")[1].json["error"]
     assert [p["status"] for p in who.call("GET", "/payments").json] == ["unknown", "failed", "failed"]
+
+
+def test_check_transaction_rejects_fee_drain_presigned_timebounds_and_spoofed_caller():
+    me, other = Keypair.random(), Keypair.random()
+    check = lambda xdr: check_transaction(xdr, PASSPHRASE, me.public_key, ESCROW)
+
+    high_fee = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE, base_fee=21_000_000).set_timeout(60)
+    high_fee.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(high_fee.build().to_xdr())
+
+    presigned = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE).set_timeout(60)
+    presigned.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    env = presigned.build()
+    env.sign(me)
+    with pytest.raises(ApiError):
+        check(env.to_xdr())
+
+    no_timeout = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE)
+    no_timeout.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(no_timeout.build().to_xdr())
+
+    slow = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE).set_timeout(3600)
+    slow.append_invoke_contract_function_op(ESCROW, "accept", [scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(slow.build().to_xdr())
+
+    normal = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE, base_fee=2_800_000).set_timeout(300)
+    normal.append_invoke_contract_function_op(ESCROW, "cancel", [scval.to_address(me.public_key), scval.to_uint64(1)])
+    check(normal.build().to_xdr())  # what the website really sends
+
+    spoofed = TransactionBuilder(Account(me.public_key, 1), PASSPHRASE).set_timeout(60)
+    spoofed.append_invoke_contract_function_op(ESCROW, "cancel", [scval.to_address(other.public_key), scval.to_uint64(1)])
+    with pytest.raises(ApiError):
+        check(spoofed.build().to_xdr())
+
+
+def test_rates_rejects_extreme_rate_jumps():
+    now = time.time()
+    bad_world = dict(WORLD, GHS=Decimal("9999"))
+    calls = iter([(WORLD, now, now), (bad_world, now, now)])
+    rates = Rates(lambda: next(calls))
+    assert rates.all()[0]["GHS"] == Decimal("10.55")
+    rates.next_try = 0
+    assert rates.all()[0]["GHS"] == Decimal("10.55")
+

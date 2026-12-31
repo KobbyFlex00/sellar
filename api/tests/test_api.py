@@ -434,6 +434,83 @@ def test_each_side_can_only_add_so_much_evidence(ctx):
     assert c.call("POST", path, BUYER, json={"photos": [upload(c, BUYER, 30)]}).status_code == 429
 
 
+def test_logout_revokes_session_immediately(ctx):
+    c, _, _ = ctx
+    assert c.call("GET", "/me", BUYER).status_code == 200
+    assert c.call("POST", "/auth/logout", BUYER).status_code == 204
+    assert c.call("GET", "/me", BUYER).status_code == 401
+    assert c.call("POST", "/auth/logout", BUYER).status_code == 401
+
+
+def test_security_headers_and_challenge_timestamps(ctx):
+    c, _, _ = ctx
+    r = c.http.post("/api/auth/challenge", json={"address": BUYER.public_key})
+    assert r.status_code == 200
+    assert "Issued:" in r.json["message"] and "Expires:" in r.json["message"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+def test_malformed_photo_digest_is_rejected(ctx):
+    c, chain, _ = ctx
+    oid = chain.place(make_draft(c))
+    assert c.http.get("/api/photos/not-a-hash").status_code == 404
+    assert c.call("GET", f"/orders/{oid}/photos/not-a-hash", BUYER).status_code == 404
+
+
+def test_core_api_rate_limit_applies_when_hosted(ctx, monkeypatch):
+    from sellar_api import limits
+
+    c, _, _ = ctx
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setitem(limits.LIMITS, "auth_challenge", (2, 10, 60))
+    headers = {"X-Real-IP": "203.0.113.10"}
+    ask = lambda: c.http.post("/api/auth/challenge", json={"address": BUYER.public_key}, headers=headers).status_code
+    assert [ask(), ask(), ask()] == [200, 200, 429]
+
+
+def test_a_refresh_after_an_action_always_asks_the_network(ctx):
+    c, chain, app = ctx
+    app.syncer.min_interval = 2
+    order_id = chain.place(make_draft(c))
+    for status in ("Accepted", "Shipped"):
+        chain.move(order_id, status, updated_at=int(time.time()))
+        assert c.call("POST", "/sync", BUYER).json == {"fresh": True}
+        assert c.call("GET", f"/orders/{order_id}", BUYER).json["status"] == status
+
+
+def test_security_logs_never_hold_receipt_links_or_addresses(ctx, monkeypatch, caplog):
+    c, chain, _ = ctx
+    order_id = chain.place(make_draft(c))
+    c.call("POST", "/sync", BUYER)
+    monkeypatch.setenv("VERCEL", "1")
+    caplog.set_level("INFO", logger="sellar.security")
+    reply = c.http.get(f"/api/receipts/{order_id}/my-secret-link", headers={"X-Real-IP": "203.0.113.10"})
+    assert reply.status_code == 404
+    entry = json.loads(caplog.messages[-1])
+    assert (entry["event"], entry["outcome"]) == ("access.denied", "denied")
+    assert "my-secret-link" not in caplog.text and "203.0.113.10" not in caplog.text
+    assert entry["visitor"] != hashlib.sha256(b"visitor:203.0.113.10").hexdigest()[:16]
+
+
+def test_only_one_job_at_a_time_without_waiting(database):
+    with database.only_one("a") as first, database.only_one("a") as second, database.only_one("b") as other:
+        assert (first, second, other) == (True, False, True)
+    with database.only_one("a") as again:
+        assert again
+
+
+def test_the_hosted_database_is_always_encrypted(monkeypatch):
+    from sellar_api import db
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(db, "ConnectionPool", type("Pool", (), {"check_connection": None, "__init__": lambda s, url, **_: setattr(s, "url", url)}))
+    for given, used in (("", "require"), ("?sslmode=disable", "require"), ("?sslmode=verify-full", "verify-full")):
+        assert f"sslmode={used}" in db.Database("postgresql://u:p@db.example/x" + given).pool.url
+
+
 APPROVAL = {"to_buyer": "5", "nonce": "-9007199254740993", "expires_ledger": 99,
             "signature": base64.b64encode(b"s" * 64).decode()}
 

@@ -77,5 +77,5 @@ class Syncer:
         terms = self.db.one("select * from terms where terms_hash = %s", order["terms_hash"])
         order["has_terms"] = bool(terms and terms_match(terms, order))
         # Several servers may do this at once, so never replace newer with older.
-        self.db.upsert("orders", "id", order, "where orders.updated_at <= excluded.updated_at")
+        self.db.upsert("orders", "id", order, sql.SQL("where orders.updated_at <= excluded.updated_at"))
         return order

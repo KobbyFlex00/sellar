@@ -1,10 +1,10 @@
 """Local prices for everyone, plus email accounts and test payments when switched on."""
 
-import os
 import re
 import secrets
 import time
 import uuid
+from decimal import Decimal
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
@@ -13,7 +13,9 @@ from psycopg import sql
 from .auth import digest, signed_in, start_session
 from .countries import COUNTRIES
 from .easy import NothingMoved
+from .limits import limit
 from .routes import body, public_profile
+from .security_log import log_security_event
 from .validate import ApiError, choice
 
 bp = Blueprint("money", __name__)
@@ -21,10 +23,6 @@ bp = Blueprint("money", __name__)
 CODE_SECS = 600
 CODE_TRIES = 5
 MAX_PAYMENT = 10_000 * 10_000_000
-
-DAY = 86_400
-# (most per visitor, most for everyone) in a day. Judges may share one connection.
-LIMITS = {"code": (150, 5_000), "account": (30, 500), "payment": (100, 2_000)}
 
 
 @bp.get("/rates")
@@ -47,31 +45,9 @@ def when_on(view):
 def account():
     found = current_app.db.one("select * from email_accounts where address = %s", g.address)
     if not found:
+        log_security_event("access.denied", "denied", actor=g.address, reason="not_email_account")
         raise ApiError("This is only for accounts that signed up with an email address.", 403)
     return found
-
-
-def visitor():
-    """The visitor's network address when hosted. Vercel sets this header itself, so it can't be faked."""
-    if not os.environ.get("VERCEL"):
-        return None
-    return request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or "unknown"
-
-
-def limit(kind):
-    """Count one use, or refuse it. Off on your own computer."""
-    seen = visitor()
-    if seen is None:
-        return
-    db, now, who = current_app.db, time.time(), current_app.easy.scramble("visitor", seen)
-    each, everyone = LIMITS[kind]
-    db.run("delete from uses where at < %s", now - DAY)
-    # Adding it before counting means a burst can't slip through together.
-    use = db.one("insert into uses (kind, who, at) values (%s, %s, %s) returning id", kind, who, now)["id"]
-    used = db.one("select count(*) as all, count(*) filter (where who = %s) as mine from uses where kind = %s", who, kind)
-    if used["mine"] > each or used["all"] > everyone:
-        db.run("delete from uses where id = %s", use)
-        raise ApiError("This free test version has reached its limit for today. Please try again tomorrow.", 429)
 
 
 # --- email accounts ---
@@ -97,6 +73,7 @@ def caller(data):
 def account_of(who, device):
     found = current_app.db.one("select address, device_hash from email_accounts where who = %s", who)
     if found and not secrets.compare_digest(found["device_hash"], device):
+        log_security_event("auth.email_device_mismatch", "denied")
         raise ApiError(
             "That address was used in another browser, and only that browser can open it. Make up a different one.", 403
         )
@@ -118,6 +95,7 @@ def email_code():
         "email_sign_ins", "who",
         {"who": who + device, "code_hash": digest(who + device + code), "expires": time.time() + CODE_SECS, "tries": 0},
     )
+    log_security_event("auth.email_code", "ok")
     return jsonify(test_code=code)
 
 
@@ -132,11 +110,14 @@ def email_verify():
     # Counting the try first means guesses can't be raced.
     found = db.one("update email_sign_ins set tries = tries + 1 where who = %s returning *", key)
     if not found or found["expires"] < time.time() or found["tries"] > CODE_TRIES:
+        log_security_event("auth.email_verify", "failed", reason="expired_or_max_tries")
         raise ApiError("That code has expired. Ask for a new one.", 401)
     if not secrets.compare_digest(found["code_hash"], digest(key + code.strip())):
+        log_security_event("auth.email_verify", "denied", reason="bad_code")
         raise ApiError("That code isn't right. Check it and try again.", 401)
     # Only the request that removes the code may continue, so it works once.
     if not db.run("delete from email_sign_ins where who = %s and code_hash = %s", key, found["code_hash"]):
+        log_security_event("auth.email_verify", "failed", reason="already_used")
         raise ApiError("That code has expired. Ask for a new one.", 401)
     owner = account_of(who, device)
     if not owner:
@@ -145,6 +126,7 @@ def email_verify():
             address, locked = current_app.easy.new_wallet()
         except Exception:
             current_app.logger.exception("Could not set up a wallet")
+            log_security_event("account.create", "error")
             raise ApiError("Couldn't set up your account just now. Please try again.", 503) from None
         db.insert(
             "email_accounts",
@@ -152,6 +134,8 @@ def email_verify():
             sql.SQL("on conflict (who) do nothing"),
         )
         owner = account_of(who, device)  # checks again, in case another browser was faster
+        log_security_event("account.create", "ok", actor=owner["address"])
+    log_security_event("auth.email_verify", "ok", actor=owner["address"])
     return jsonify(**start_session(db, owner["address"]), profile=public_profile(owner["address"]))
 
 
@@ -159,11 +143,18 @@ def email_verify():
 @when_on
 @signed_in
 def sign():
+    limit("sign")
     mine = account()
     xdr = body().get("xdr")
     if not isinstance(xdr, str):
         raise ApiError("xdr is required")
-    return jsonify(xdr=current_app.easy.sign(xdr, g.address, mine["secret"]))
+    try:
+        signed_xdr = current_app.easy.sign(xdr, g.address, mine["secret"])
+    except ApiError:
+        log_security_event("account.sign", "denied", actor=g.address)
+        raise
+    log_security_event("account.sign", "ok", actor=g.address)
+    return jsonify(xdr=signed_xdr)
 
 
 # --- test payments ---
@@ -181,7 +172,7 @@ def terms_of_payment(source):
     if not country:
         raise ApiError("Set your country in your profile first.", 403)
     local, rate = current_app.rates.local(int(raw), country["currency"], paying=kind == "in")
-    if not float(local):
+    if Decimal(local) <= 0:
         raise ApiError("That amount is too small.")
     return {
         "kind": kind, "amount": raw, "country": country["name"], "currency": country["currency"],
@@ -238,10 +229,19 @@ def pay():
         return {k: {**payment, "status": status, "tx_hash": tx_hash}[k] for k in SHOWN}
 
     easy, stroops = current_app.easy, int(terms["amount"])
+    log_security_event("payment.attempt", "ok", actor=g.address, kind=terms["kind"], amount=terms["amount"])
     try:
-        tx_hash = easy.pay_in(g.address, stroops) if terms["kind"] == "in" else easy.pay_out(mine["secret"], stroops)
+        if terms["kind"] == "in":
+            tx_hash = easy.pay_in(g.address, stroops)
+        else:
+            # Two at once from one wallet would get in each other's way on the network.
+            with db.only_one(f"payout:{g.address}") as free:
+                if not free:
+                    raise NothingMoved("Another cash-out from this wallet is still going through")
+                tx_hash = easy.pay_out(mine["secret"], stroops)
     except NothingMoved as error:
         finish("failed")
+        log_security_event("payment.result", "failed", actor=g.address, kind=terms["kind"], status="failed")
         if "Error(Contract, #101)" in str(error):
             raise ApiError("You don't have that much to cash out.", 409) from None
         current_app.logger.warning("Test payment refused: %s", error)
@@ -249,6 +249,8 @@ def pay():
     except Exception:
         # It may still arrive, so don't invite a second try as if nothing happened.
         current_app.logger.exception("Test payment outcome unknown")
+        log_security_event("payment.result", "error", actor=g.address, kind=terms["kind"], status="unknown")
         finish("unknown")
         raise ApiError("We can't tell yet if that payment went through. Check your balance first.", 502) from None
+    log_security_event("payment.result", "ok", actor=g.address, kind=terms["kind"], status="done")
     return jsonify(finish("done", tx_hash)), 201

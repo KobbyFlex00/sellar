@@ -1,5 +1,7 @@
 """A small Postgres helper. Works on a normal server and on Vercel with Neon."""
 
+import hashlib
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,11 +12,14 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 SCHEMA = Path(__file__).with_name("schema.sql")
+SECURE = {"require", "verify-ca", "verify-full"}
 LOCK = 7355273  # any fixed number: stops two servers creating tables at once
 
 
 class Database:
     def __init__(self, url):
+        if os.environ.get("VERCEL") and conninfo_to_dict(url).get("sslmode") not in SECURE:
+            url = make_conninfo(url, sslmode="require")
         self.pool = ConnectionPool(
             url,
             # Nothing is held open while idle, so a free Neon database can sleep.
@@ -52,6 +57,13 @@ class Database:
                 conn.execute("select pg_advisory_xact_lock(%s, %s)", (LOCK, place))
             yield place
 
+    @contextmanager
+    def only_one(self, name):
+        """True if nobody else is doing this now. Never waits, so it can't use up the connections."""
+        number = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
+        with self.pool.connection() as conn, conn.transaction():
+            yield conn.execute("select pg_try_advisory_xact_lock(%s) as got", (number,)).fetchone()["got"]
+
     def all(self, query, *args):
         with self.pool.connection() as conn:
             return conn.execute(query, args).fetchall()
@@ -74,13 +86,13 @@ class Database:
         )
         return self.run(query, *row.values())
 
-    def upsert(self, table, key, row, where=""):
+    def upsert(self, table, key, row, where=sql.SQL("")):
         """Insert, or replace the row with the same key."""
         changes = sql.SQL(", ").join(
             sql.SQL("{0} = excluded.{0}").format(sql.Identifier(c)) for c in row if c != key
         )
         conflict = sql.SQL("on conflict ({}) do update set {} {}").format(
-            sql.Identifier(key), changes, sql.SQL(where)
+            sql.Identifier(key), changes, where
         )
         return self.insert(table, row, conflict)
 

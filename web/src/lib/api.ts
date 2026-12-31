@@ -122,6 +122,15 @@ export function setExpiredHandler(handler: () => void) {
   onExpired = handler;
 }
 
+/** Ends the session on the server too. If this fails, it still expires within 12 hours. */
+export async function logout(savedToken: string): Promise<void> {
+  await fetch(BASE + "/auth/logout", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${savedToken}` },
+    keepalive: true, // still sent if the page is closed straight away
+  }).catch(() => undefined);
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);

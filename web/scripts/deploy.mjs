@@ -1,6 +1,6 @@
 // Deploys both contracts to a TEST network and writes the settings files.
 //   node scripts/deploy.mjs local|testnet
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_FEE, contract, hash, Keypair, Operation, rpc, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -26,7 +26,8 @@ const keys = existsSync(keyFile)
   : Object.fromEntries(people.map((p) => [p, Keypair.random().secret()]));
 keys.arbiters ??= newArbiters();
 mkdirSync(dirname(keyFile), { recursive: true });
-writeFileSync(keyFile, JSON.stringify(keys, null, 2));
+writeFileSync(keyFile, JSON.stringify(keys, null, 2), { mode: 0o600 });
+chmodSync(keyFile, 0o600); // the mode above only applies to a new file
 const pair = (who) => Keypair.fromSecret(keys[who]);
 
 for (const who of people) {

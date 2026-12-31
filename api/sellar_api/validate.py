@@ -94,7 +94,11 @@ def clean_jpeg(data):
     if data[:2] != b"\xff\xd8" or b"\xff\xd9" not in data[-64:]:
         raise bad
     out, i = bytearray(data[:2]), 2
-    while i + 4 <= len(data) and data[i] == 0xFF:
+    while i + 2 <= len(data) and data[i] == 0xFF:
+        while i + 1 < len(data) and data[i + 1] == 0xFF:
+            i += 1
+        if i + 4 > len(data):
+            break
         marker, size = data[i + 1], int.from_bytes(data[i + 2 : i + 4], "big")
         end = i + 2 + size
         if marker == 0xDA:  # the picture itself starts here
