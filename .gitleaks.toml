@@ -14,3 +14,5 @@ description = "Intentional throwaway Stellar Testnet demo wallets documented in 
 paths = [
   '''^web/\.env\.production$''',
 ]
+# Contract addresses (C...) are public.
+regexes = ['''\bC[A-Z2-7]{55}\b''']
