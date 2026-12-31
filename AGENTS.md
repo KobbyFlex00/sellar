@@ -15,8 +15,9 @@ The owner can give any agent a different job. The owner decides what is merged.
   an old copy can silently undo newer features.
 - Check the open pull requests. If one already covers the task, review it instead of
   writing a second version.
-- One agent writes to a branch at a time. Never push to `main`, merge or deploy unless
-  the owner asks.
+- Anything merged or pushed to `main` is published to the live site automatically. Never
+  push to `main`, merge or deploy unless
+  the owner asks. One agent writes to a branch at a time.
 - Run the tests listed in `README.md`. In the pull request, say what you ran, the
   results and what you could not run.
 - Never commit or print secrets: `EASY_KEY`, database addresses, `.env` files or
