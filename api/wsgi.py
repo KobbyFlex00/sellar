@@ -19,8 +19,9 @@ if __name__ == "__main__":
     os.environ.setdefault("EASY_FILE", str(HERE / ".easy.json"))
 
 from sellar_api import create_app  # noqa: E402  (needs the environment first)
+from sellar_api.security_log import start_logging  # noqa: E402
 
-logging.getLogger("sellar.security").setLevel(logging.INFO)
+start_logging()
 app = create_app()
 
 if __name__ == "__main__":

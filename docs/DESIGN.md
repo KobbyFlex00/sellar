@@ -92,9 +92,12 @@ MongoDB, and the API runs on Vercel beside the website instead of on Render.
 
 ## Known limits
 
-- **The arbiter is trusted.** It can only split a disputed order between its own
-  buyer and supplier, never take funds elsewhere. If it never acts, a disputed
-  order stays locked. A production version should use a multisig arbiter.
+- **The arbiters are trusted.** They can only split a disputed order between its own
+  buyer and supplier, never take funds elsewhere. If they never act, a disputed
+  order stays locked. The contract knows one arbiter account. That account can be
+  shared so two of three people must sign the same split, which Stellar checks.
+  Our server only passes the signatures along. An approval can't be withdrawn, but
+  it stops working after about a week.
 - **Photos are evidence, not proof.** Product photos are named by their SHA-256
   hash, and those hashes are part of the signed agreement, so a supplier can't
   swap them after a sale. Waybill photos are fixed the same way by the shipment

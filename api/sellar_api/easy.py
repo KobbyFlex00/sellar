@@ -40,8 +40,8 @@ ALLOWED = {
 
 
 PARTNERS = 6  # payments that can be sent at the same time
-MAX_TX_FEE = 5_000_000  # 0.5 XLM ceiling covers Soroban resource fees without allowing wallet drain
-MAX_TX_WINDOW_SECS = 3600
+MAX_TX_FEE = 20_000_000  # 2 XLM. Placing an order costs about 0.3 on Testnet, and prices move.
+MAX_TX_SECS = 600  # the website asks for 5 minutes
 MAX_XDR_LEN = 32_768
 CALLER_FIRST_ARG = frozenset({"create_order", "cancel", "dispute"})
 
@@ -75,20 +75,6 @@ def _check_auth_entries(entries, escrow_id):
     return True
 
 
-def _check_caller_arg(name, args, address):
-    """When create_order/cancel/dispute passes an Address first, it must belong to this user."""
-    if name not in CALLER_FIRST_ARG or not args:
-        return True
-    first = args[0]
-    if first.address is None:
-        return True
-    try:
-        caller = Address.from_xdr_sc_address(first.address).address
-    except Exception:
-        return False
-    return caller == address
-
-
 def check_transaction(xdr, passphrase, address, escrow_id):
     """Only sign one safe, unsigned call by this person to our escrow contract."""
     refused = ApiError("Sellar can't sign that.", 400)
@@ -113,19 +99,14 @@ def check_transaction(xdr, passphrase, address, escrow_id):
         raise refused
     if contract != escrow_id or name not in ALLOWED:
         raise refused
-    if tx.fee <= 0 or tx.fee > MAX_TX_FEE:
+    if tx.fee > MAX_TX_FEE:  # on Stellar this is the most the whole transaction can cost
         raise refused
-    tb = tx.preconditions.time_bounds if tx.preconditions else None
-    now = int(time.time())
-    if tb is None or tb.max_time <= 0 or tb.max_time < tb.min_time:
-        raise refused
-    if tb.max_time > now + MAX_TX_WINDOW_SECS:
-        raise refused
-    if tb.min_time > 0 and (tb.max_time - tb.min_time) > MAX_TX_WINDOW_SECS:
+    bounds = tx.preconditions.time_bounds if tx.preconditions else None
+    if not bounds or not 0 < bounds.max_time <= time.time() + MAX_TX_SECS:
         raise refused
     if not _check_auth_entries(auth_entries, escrow_id):
         raise refused
-    if not _check_caller_arg(name, args, address):
+    if name in CALLER_FIRST_ARG and (not args or args[0] != scval.to_address(address)):
         raise refused
     return envelope
 

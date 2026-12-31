@@ -40,7 +40,7 @@ function OrderForm({ item }: { item: Detail }) {
   const poor = balance !== null && balance < total;
 
   if (wallet?.address === item.supplier.address) return <Notice kind="info">This is your own listing.</Notice>;
-  if (wallet?.address === config!.arbiter) return <Notice kind="info">The arbiter can't place orders.</Notice>;
+  if (wallet && config!.arbiters.includes(wallet.address)) return <Notice kind="info">Arbiters can't place orders.</Notice>;
 
   function review(e: FormEvent) {
     e.preventDefault();

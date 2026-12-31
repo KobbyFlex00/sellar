@@ -1,5 +1,7 @@
 """A small Postgres helper. Works on a normal server and on Vercel with Neon."""
 
+import hashlib
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,16 +12,13 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 SCHEMA = Path(__file__).with_name("schema.sql")
+SECURE = {"require", "verify-ca", "verify-full"}
 LOCK = 7355273  # any fixed number: stops two servers creating tables at once
 
 
 class Database:
     def __init__(self, url):
-        import os
-
-        parts = conninfo_to_dict(url)
-        host = parts.get("host", "")
-        if os.environ.get("VERCEL") and "sslmode" not in parts and host not in ("127.0.0.1", "localhost"):
+        if os.environ.get("VERCEL") and conninfo_to_dict(url).get("sslmode") not in SECURE:
             url = make_conninfo(url, sslmode="require")
         self.pool = ConnectionPool(
             url,
@@ -59,14 +58,11 @@ class Database:
             yield place
 
     @contextmanager
-    def lock_key(self, name):
-        """Serialize work for a single named key (for example one custodial wallet)."""
-        import hashlib
-
-        key_id = int.from_bytes(hashlib.sha256(name.encode("utf-8")).digest()[:8], "big", signed=True)
+    def only_one(self, name):
+        """True if nobody else is doing this now. Never waits, so it can't use up the connections."""
+        number = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
         with self.pool.connection() as conn, conn.transaction():
-            conn.execute("select pg_advisory_xact_lock(%s)", (key_id,))
-            yield
+            yield conn.execute("select pg_try_advisory_xact_lock(%s) as got", (number,)).fetchone()["got"]
 
     def all(self, query, *args):
         with self.pool.connection() as conn:
@@ -90,19 +86,13 @@ class Database:
         )
         return self.run(query, *row.values())
 
-    def upsert(self, table, key, row, where=None):
+    def upsert(self, table, key, row, where=sql.SQL("")):
         """Insert, or replace the row with the same key."""
         changes = sql.SQL(", ").join(
             sql.SQL("{0} = excluded.{0}").format(sql.Identifier(c)) for c in row if c != key
         )
-        if where is None:
-            clause = sql.SQL("")
-        elif isinstance(where, sql.Composable):
-            clause = where
-        else:
-            raise TypeError("upsert where clause must be a psycopg.sql.Composable")
         conflict = sql.SQL("on conflict ({}) do update set {} {}").format(
-            sql.Identifier(key), changes, clause
+            sql.Identifier(key), changes, where
         )
         return self.insert(table, row, conflict)
 

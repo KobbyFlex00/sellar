@@ -3,7 +3,7 @@
 import os
 import time
 
-from stellar_sdk import scval
+from stellar_sdk import Keypair, StrKey, scval, xdr
 from stellar_sdk.contract import ContractClient
 from stellar_sdk.contract.exceptions import SimulationFailedError
 from stellar_sdk.soroban_rpc import EventFilter, EventFilterType
@@ -55,6 +55,7 @@ class Chain:
         self.client = ContractClient(escrow_id, rpc_url, passphrase)
         self._config = None
         self._reputation = {}
+        self._arbiters = None
 
     @classmethod
     def from_env(cls):
@@ -108,7 +109,40 @@ class Chain:
                 "arbiter": raw["arbiter"].address,
                 "fee_bps": raw["fee_bps"],
             }
-        return self._config
+        members, needed = self.arbiters(self._config["arbiter"])
+        return {**self._config, "arbiters": members, "approvals_needed": needed}
+
+    def arbiters(self, account):
+        """Who can sign for the arbiter account, and how many of them it takes."""
+        saved = self._arbiters
+        if saved and time.time() - saved[0] < 60:
+            return saved[1]
+        try:
+            value = self._read_signers(account)
+        except Exception:
+            if not saved:
+                raise
+            return saved[1]  # these rarely change, so an old answer beats none
+        self._arbiters = (time.time(), value)
+        return value
+
+    def _read_signers(self, account):
+        key = xdr.LedgerKey(
+            xdr.LedgerEntryType.ACCOUNT,
+            account=xdr.LedgerKeyAccount(Keypair.from_public_key(account).xdr_account_id()),
+        )
+        entries = self.client.server.get_ledger_entries([key]).entries
+        if not entries:
+            return [account], 1
+        entry = xdr.LedgerEntryData.from_xdr(entries[0].xdr).account
+        master, _, medium, _ = entry.thresholds.thresholds
+        members = [account] if master else []
+        for signer in entry.signers:
+            if signer.key.ed25519 and signer.weight.uint32:
+                members.append(StrKey.encode_ed25519_public_key(signer.key.ed25519.uint256))
+        # Contracts ask for the medium threshold. arbiters.mjs gives everyone a
+        # weight of 1, so the threshold is a number of people.
+        return sorted(members), max(1, medium)
 
     def events(self, cursor):
         """All order events after `cursor`.

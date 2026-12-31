@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { contract, Keypair } from "@stellar/stellar-sdk";
+import { contract, hash, Keypair } from "@stellar/stellar-sdk";
+import { approve, proposals, settle } from "../src/lib/approvals.ts"; // the website's own code
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const network = process.argv[2] ?? "local";
@@ -43,7 +44,8 @@ async function person(pair) {
   const signature = Buffer.from(pair.signMessage(message)).toString("base64");
   const { token } = await call("/auth/verify", "POST", { nonce, signature });
   return {
-    address: pair.publicKey(), token,
+    address: pair.publicKey(), token, signTransaction,
+    signAuth: async (preimage) => Buffer.from(pair.sign(hash(Buffer.from(preimage, "base64")))).toString("base64"),
     escrow: await contract.Client.from({ ...common, contractId: config.escrow_id }),
     money: await contract.Client.from({ ...common, contractId: config.token_id }),
   };
@@ -138,7 +140,8 @@ async function cancelled({ ama, buy }) {
   console.log("PASS cancel before acceptance refunds in full");
 }
 async function disputed({ ama, buy, ship }) {
-  const arbiter = await person(Keypair.fromSecret(keys.arbiter));
+  const shared = config.approvals_needed > 1;
+  const [arbiter, second] = await Promise.all((shared ? keys.arbiters : [keys.arbiter]).map((s) => person(Keypair.fromSecret(s))));
   const before = await balance(ama);
   const id = await buy();
   await ship(id);
@@ -153,10 +156,30 @@ async function disputed({ ama, buy, ship }) {
   assert.equal(seen.statements.length, 1);
   assert.equal(seen.evidence.length, 1);
   assert.ok(await canSee(id, damage, arbiter));
-  await send(arbiter.escrow.resolve({ id: BigInt(id), to_buyer: 580_000_000n }));
+  if (shared) await decideTogether(id, ama, arbiter, second);
+  else await send(arbiter.escrow.resolve({ id: BigInt(id), to_buyer: 580_000_000n }));
   assert.equal(before - (await balance(ama)), 2_320_000_000n);
   assert.equal(await statusOf(id, ama), "Resolved");
-  console.log("PASS dispute: arbiter returned $58.00 of $290.00");
+  console.log(`PASS dispute: ${shared ? "two of three arbiters" : "arbiter"} returned $58.00 of $290.00`);
+}
+/** Two arbiters settle a dispute, and nothing less than two can. */
+async function decideTogether(id, ama, first, second) {
+  const { mine, all } = await approve(config, first, id, 580_000_000n);
+  await assert.rejects(settle(config, first, id, all), "One arbiter settled a dispute alone");
+  await call(`/orders/${id}/decisions`, "POST", mine, first.token);
+  await call(`/orders/${id}/decisions`, "POST", mine, ama.token, 403);
+  assert.equal((await call(`/orders/${id}`, "GET", null, ama.token)).decisions, undefined);
+  const { decisions } = await call(`/orders/${id}`, "GET", null, second.token);
+  const changed = decisions.map((d) => ({ ...d, to_buyer: "0" }));
+  assert.equal(proposals(config, id, changed).length, 0, "A changed amount kept its signature");
+  const [proposal] = proposals(config, id, decisions);
+  const both = (await approve(config, second, id, 0n, proposal)).all;
+  await assert.rejects(settle(config, second, id, { ...both, to_buyer: "0" }), "The network accepted a changed amount");
+  // The old single key must have stopped working.
+  const old = await person(Keypair.fromSecret(keys.arbiter));
+  await assert.rejects(send(old.escrow.resolve({ id: BigInt(id), to_buyer: 0n })), "The old arbiter key still works alone");
+  await settle(config, second, id, both);
+  await assert.rejects(settle(config, second, id, both), "The same approval worked twice");
 }
 async function deadlines({ ama, chinedu }) {
   let orders = 0;

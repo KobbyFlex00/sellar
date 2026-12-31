@@ -15,8 +15,6 @@ from .chain import order_number
 log = logging.getLogger(__name__)
 
 FINAL = {"Released", "Refunded", "Resolved"}
-RECENT_TERMS_SECS = 7 * 86_400
-MAX_CATCH_UP = 100
 
 
 def terms_match(terms, order):
@@ -28,30 +26,20 @@ def terms_match(terms, order):
 
 
 class Syncer:
-    def __init__(self, db, chain, min_interval=2.0, force_interval=5.0):
+    def __init__(self, db, chain, min_interval=2.0):
         self.db = db
         self.chain = chain
         self.min_interval = min_interval
-        self.force_interval = force_interval
         self.lock = threading.Lock()
         self.last_ok = 0.0
-        self.last_force = 0.0
 
     def run(self, force=False):
         """Returns True when the stored data is current."""
-        now = time.time()
-        if force and self.min_interval > 0 and now - self.last_force < self.force_interval:
-            force = False
-        if not force and now - self.last_ok < self.min_interval:
+        if not force and time.time() - self.last_ok < self.min_interval:
             return True
         with self.lock:
-            now = time.time()
-            if force and self.min_interval > 0 and now - self.last_force < self.force_interval:
-                force = False
-            if not force and now - self.last_ok < self.min_interval:
+            if not force and time.time() - self.last_ok < self.min_interval:
                 return True
-            if force:
-                self.last_force = now
             try:
                 self._events()
                 self.last_ok = time.time()
@@ -75,17 +63,11 @@ class Syncer:
 
     def _catch_up(self):
         """The network forgets old events, so ask about each order directly:
-        every one still open, and recent agreements not yet seen as an order."""
+        every one still open, and every agreement not yet seen as an order."""
         known = self.db.all("select id, status from orders")
-        cutoff = time.time() - RECENT_TERMS_SECS
-        recent_terms = self.db.all(
-            "select terms_hash from terms where created_at > %s order by created_at desc limit %s",
-            cutoff, MAX_CATCH_UP,
-        )
-        ids = {order_number(t["terms_hash"]) for t in recent_terms}
+        ids = {order_number(t["terms_hash"]) for t in self.db.all("select terms_hash from terms")}
         ids |= {o["id"] for o in known}
-        pending = sorted(ids - {o["id"] for o in known if o["status"] in FINAL})
-        for order_id in pending[:MAX_CATCH_UP]:
+        for order_id in ids - {o["id"] for o in known if o["status"] in FINAL}:
             self.refresh(order_id)
 
     def refresh(self, order_id):
@@ -95,8 +77,5 @@ class Syncer:
         terms = self.db.one("select * from terms where terms_hash = %s", order["terms_hash"])
         order["has_terms"] = bool(terms and terms_match(terms, order))
         # Several servers may do this at once, so never replace newer with older.
-        self.db.upsert(
-            "orders", "id", order,
-            sql.SQL("where orders.updated_at <= excluded.updated_at"),
-        )
+        self.db.upsert("orders", "id", order, sql.SQL("where orders.updated_at <= excluded.updated_at"))
         return order

@@ -23,6 +23,9 @@ signed agreement. Both sides can add photo evidence, which only they and, in a
 dispute, the arbiter can see. The arbiter also gets a summary of what is
 confirmed, only claimed, or missing. It never names a winner.
 
+"My trades" counts down to each deadline that could cost you money, nearest first.
+Shipments with a known delivery company link to its own tracking page.
+
 ## Trading without a wallet
 
 People can also sign up with an email address, see prices in their own currency,
@@ -139,7 +142,8 @@ node web/scripts/e2e-email.mjs
 4. **Settle.** Back as Ama, confirm delivery. Chinedu is paid within seconds.
 5. **Receipt.** Open the receipt link in a third window, signed out. "This page is
    checking itself against the network, not asking our server."
-6. **If there's time:** open a dispute on a second order and split it as the arbiter.
+6. **If there's time:** open a dispute on a second order and split it as the
+   arbiter. Where three share the job, two must approve the same split.
 
 Use separate windows for each person. Each window keeps its own sign-in.
 
@@ -165,7 +169,15 @@ node web/scripts/deploy.mjs testnet
 This writes the local settings, plus `api/testnet.env` and `web/.env.production`,
 which the hosted site uses.
 
-`web/.env.production` puts the demo wallets' private keys, including the arbiter's,
+New deployments share the arbiter account between three people, and two must agree
+to settle a dispute. To change an older deployment, run this. It takes effect at
+once on every site using that contract, so publish the website straight after:
+
+```powershell
+node web/scripts/arbiters.mjs testnet
+```
+
+`web/.env.production` puts the demo wallets' private keys, including the arbiters',
 in the public page. That lets judges try every role, but anyone can then act as
 them. Set `VITE_DEMO_WALLETS='[]'` to require Varial. The app refuses demo
 wallets on mainnet.
@@ -211,7 +223,7 @@ The database sleeps when nobody is using it, so the first visit can be slower.
 
 ## Before real money
 
-An independent contract audit, a multisig arbiter, business verification, rate
+An independent contract audit, independent people as arbiters, business verification, rate
 limiting on the whole API, and legal advice on holding customer funds in every
 country served.
 

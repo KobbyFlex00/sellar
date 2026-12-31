@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import type { Profile, Status } from "../lib/api";
 import { explain } from "../lib/chain";
-import { STATUS_LABEL } from "../lib/trade";
+import { STATUS_LABEL, type Warning } from "../lib/trade";
 
 /** Cargo shipping mark: a stencilled crate, after the cube in the logo, that says whose goods these are. */
 export function ShippingMark({ name, city, number, size = 88 }: {
@@ -36,6 +36,15 @@ export function StatusTag({ status }: { status: Status }) {
       {STATUS_LABEL[status]}
     </span>
   );
+}
+
+const LEVEL: Record<Warning["level"], string> = {
+  calm: "text-muted",
+  soon: "rounded bg-amber-tint px-2 py-1 font-semibold text-amber-ink",
+  urgent: "rounded bg-clay px-2 py-1 font-semibold text-paper",
+};
+export function Deadline({ warning }: { warning: Warning }) {
+  return <span className={`inline-block text-sm ${LEVEL[warning.level]}`}>{warning.text}</span>;
 }
 
 export function Notice({ kind = "error", children }: { kind?: "error" | "info"; children: ReactNode }) {

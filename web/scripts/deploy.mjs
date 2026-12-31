@@ -1,22 +1,11 @@
 // Deploys both contracts to a TEST network and writes the settings files.
 //   node scripts/deploy.mjs local|testnet
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BASE_FEE, contract, hash, Keypair, Operation, rpc, TransactionBuilder } from "@stellar/stellar-sdk";
+import { demoArbiters, NETWORKS, newArbiters, shareArbiter } from "./arbiters.mjs";
 
-const NETWORKS = {
-  local: {
-    rpcUrl: "http://localhost:8000/rpc",
-    friendbot: "http://localhost:8000/friendbot",
-    passphrase: "Standalone Network ; February 2017",
-  },
-  testnet: {
-    rpcUrl: "https://soroban-testnet.stellar.org",
-    friendbot: "https://friendbot.stellar.org",
-    passphrase: "Test SDF Network ; September 2015",
-  },
-};
 const FEE_BPS = 100;
 
 const name = process.argv[2];
@@ -35,8 +24,10 @@ const people = ["deployer", "fees", "arbiter", "ama", "chinedu", "abena"];
 const keys = existsSync(keyFile)
   ? JSON.parse(readFileSync(keyFile, "utf8"))
   : Object.fromEntries(people.map((p) => [p, Keypair.random().secret()]));
+keys.arbiters ??= newArbiters();
 mkdirSync(dirname(keyFile), { recursive: true });
 writeFileSync(keyFile, JSON.stringify(keys, null, 2), { mode: 0o600 });
+chmodSync(keyFile, 0o600); // the mode above only applies to a new file
 const pair = (who) => Keypair.fromSecret(keys[who]);
 
 for (const who of people) {
@@ -46,6 +37,8 @@ for (const who of people) {
   if (!response.ok) throw new Error(`Friendbot could not fund ${who}: ${await response.text()}`);
   console.log(`Funded ${who}`);
 }
+
+await shareArbiter(net, keys.arbiter, keys.arbiters);
 
 const deployer = pair("deployer");
 const signer = contract.basicNodeSigner(deployer, net.passphrase);
@@ -107,7 +100,7 @@ const demo = [
   { label: "Ama Mensah", hint: "Buyer in Accra, Ghana", secret: keys.ama },
   { label: "Chinedu Okafor", hint: "Supplier in Lagos, Nigeria", secret: keys.chinedu },
   { label: "Abena Yakubu", hint: "Supplier in Tamale, Ghana", secret: keys.abena },
-  { label: "Sellar arbiter", hint: "Decides disputes", secret: keys.arbiter },
+  ...demoArbiters(keys.arbiters),
 ];
 // Public, like every WalletConnect project ID. Replace it with your own.
 const walletConnect = "VITE_WALLETCONNECT_ID=f5193b13c9ebb147f22941eefaa87883";

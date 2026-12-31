@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Status, Terms } from "./api";
+import type { Config, Status, Terms } from "./api";
 import { caseFacts } from "./case";
 import { fromHex, sha256Hex, toHex } from "./hash";
 import { formatMoney, parseMoney } from "./money";
 import { about, formatLocal, guessCountry } from "./currency";
-import { actionsFor, findMismatch, needsAttention, roleOf } from "./trade";
+import { hash, Keypair } from "@stellar/stellar-sdk";
+import { proposals, toSign } from "./approvals";
+import { trackingLink } from "./tracking";
+import { actionsFor, deadlineFor, findMismatch, needsAttention, roleOf, timeLeft } from "./trade";
 import { onPhone, wrongNetwork } from "./wallet";
 import { varialLink } from "./walletconnect";
 
@@ -54,8 +57,10 @@ describe("trade rules", () => {
     expect(needsAttention(at("Funded"), "buyer", 0)).toBe(false);
   });
   it("identifies roles", () => {
-    expect(roleOf({ buyer: "A", supplier: "B" }, "B", "C")).toBe("supplier");
-    expect(roleOf({ buyer: "A", supplier: "B" }, null, "C")).toBe("viewer");
+    expect(roleOf({ buyer: "A", supplier: "B" }, "B", ["C", "D"])).toBe("supplier");
+    expect(roleOf({ buyer: "A", supplier: "B" }, null, ["C", "D"])).toBe("viewer");
+    expect(roleOf({ buyer: "A", supplier: "B" }, "D", ["C", "D"])).toBe("arbiter");
+    expect(roleOf({ buyer: "A", supplier: "B" }, "A", ["A", "D"])).toBe("buyer");
   });
 });
 
@@ -159,5 +164,64 @@ describe("local money", () => {
   it("guesses the country from the browser, or admits it can't", () => {
     expect(guessCountry(places, ["fr", "zh-Hans-CN", "en-US"])?.name).toBe("China");
     expect(guessCountry(places, ["en", "en-ZZ"])).toBeUndefined();
+  });
+});
+
+describe("deadline warnings", () => {
+  const DAY = 86_400;
+  const at = (status: Status) => ({ status, deliver_by: 10 * DAY, inspection_secs: 2 * DAY });
+  it("gets louder as the buyer's time to object runs out", () => {
+    const level = (now: number) => deadlineFor(at("Shipped"), "buyer", now)?.level;
+    expect(level(8 * DAY)).toBe("calm");
+    expect(level(9.5 * DAY)).toBe("soon");
+    expect(level(11.5 * DAY)).toBe("urgent");
+    // The supplier can claim from the first second after the deadline.
+    expect(deadlineFor(at("Shipped"), "buyer", 12 * DAY)?.text).toMatch(/1 minute left/);
+    expect(deadlineFor(at("Shipped"), "buyer", 12 * DAY + 1)?.text).toMatch(/can claim/);
+  });
+  it("warns only the person who can lose out", () => {
+    expect(deadlineFor(at("Accepted"), "supplier", 0)?.text).toBe("10 days left to ship");
+    expect(deadlineFor(at("Accepted"), "buyer", 0)).toBeNull();
+    expect(deadlineFor(at("Shipped"), "supplier", 0)).toBeNull();
+    expect(deadlineFor(at("Released"), "buyer", 0)).toBeNull();
+  });
+  it("never overstates the time left", () => {
+    expect(timeLeft(3 * DAY - 1)).toBe("2 days");
+    expect(timeLeft(2 * DAY - 1)).toBe("47 hours");
+    expect(timeLeft(3600)).toBe("1 hour");
+    expect(timeLeft(5)).toBe("1 minute");
+  });
+});
+
+describe("tracking links", () => {
+  it("finds the company in what the supplier typed", () => {
+    expect(trackingLink("DHL Express", "12 3456-7890")).toEqual({ site: "dhl.com", href: "https://www.dhl.com/en/express/tracking.html?AWB=1234567890" });
+    expect(trackingLink("Ghana Post EMS", "EE123456789GH")?.site).toBe("17track.net");
+  });
+  it("gives no link for unknown companies or odd numbers", () => {
+    expect(trackingLink("Groups Transport", "1234567890")).toBeNull();
+    expect(trackingLink("GUO Transport", "GUO-12345678")).toBeNull();
+    expect(trackingLink("DHL", "123&x=https://evil.example")).toBeNull();
+  });
+});
+
+describe("arbiter approvals", () => {
+  const [one, two, outsider] = [Keypair.random(), Keypair.random(), Keypair.random()];
+  const config = {
+    passphrase: "Test SDF Network ; September 2015", escrow_id: "CAOHZOCOWLD4JOUKVU6X4POYR7VBJWUS5JLIUPDV2H2W5NM7ZQDKTYSK",
+    arbiters: [one.publicKey(), two.publicKey()],
+  } as Config;
+  const split = { to_buyer: "580000000", nonce: "-9007199254740993", expires_ledger: 500 };
+  const by = (pair: Keypair, order = 7) => ({
+    ...split, author: pair.publicKey(), at: 1,
+    signature: btoa(String.fromCharCode(...pair.sign(hash(toSign(config, order, split))))),
+  });
+  it("counts each real arbiter once on the same split", () => {
+    const [found, ...rest] = proposals(config, 7, [by(one), by(two), by(one)]);
+    expect(rest).toEqual([]);
+    expect(found.signatures.map((s) => s.author)).toEqual([one.publicKey(), two.publicKey()]);
+  });
+  it("ignores outsiders, changed amounts and approvals for another order", () => {
+    expect(proposals(config, 7, [by(outsider), { ...by(one), to_buyer: "0" }, by(one, 8), { ...by(one), author: two.publicKey() }])).toEqual([]);
   });
 });

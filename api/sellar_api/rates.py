@@ -17,7 +17,7 @@ MAX_RATE_SWING = Decimal("10")
 
 
 def download():
-    with urllib.request.urlopen(URL, timeout=8) as reply:
+    with urllib.request.urlopen(URL, timeout=8) as reply:  # nosec B310 - a fixed https address
         raw = reply.read(MAX_RESPONSE_BYTES + 1)
     if len(raw) > MAX_RESPONSE_BYTES:
         raise RuntimeError("The exchange rate response was unexpectedly large")

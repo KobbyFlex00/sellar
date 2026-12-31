@@ -3,10 +3,10 @@ import type { Action } from "./chain";
 
 export type Role = "buyer" | "supplier" | "arbiter" | "viewer";
 
-export function roleOf(order: Pick<Order, "buyer" | "supplier">, me: string | null, arbiter: string): Role {
+export function roleOf(order: Pick<Order, "buyer" | "supplier">, me: string | null, arbiters: string[]): Role {
   if (me === order.buyer) return "buyer";
   if (me === order.supplier) return "supplier";
-  if (me === arbiter) return "arbiter";
+  if (me && arbiters.includes(me)) return "arbiter";
   return "viewer";
 }
 
@@ -38,6 +38,36 @@ export function actionsFor(order: Timing, role: Role, now: number): Action[] {
 export function needsAttention(order: Timing, role: Role, now: number): boolean {
   const main: Action[] = ["accept", "ship", "confirm_delivery", "refund_expired", "claim", "resolve"];
   return actionsFor(order, role, now).some((a) => main.includes(a));
+}
+
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+
+/** Rounded down, so nobody is told they have longer than they do. */
+export function timeLeft(secs: number): string {
+  const [n, unit] = secs >= 2 * DAY ? [Math.floor(secs / DAY), "day"]
+    : secs >= HOUR ? [Math.floor(secs / HOUR), "hour"]
+    : [Math.max(1, Math.floor(secs / 60)), "minute"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+export type Warning = { level: "calm" | "soon" | "urgent"; text: string; by: number };
+
+/** The deadline this person loses out by missing, or null when nothing is at stake for them. */
+export function deadlineFor(order: Timing, role: Role, now: number): Warning | null {
+  const warn = (by: number, todo: string, missed: string): Warning => {
+    const left = by - now;
+    if (left < 0) return { level: "urgent", text: missed, by };
+    return { level: left < DAY ? "urgent" : left < 3 * DAY ? "soon" : "calm", text: `${timeLeft(left)} left to ${todo}`, by };
+  };
+  if (role === "supplier" && order.status === "Funded")
+    return warn(order.deliver_by, "accept and ship", "Too late to accept this order");
+  if (role === "supplier" && order.status === "Accepted")
+    return warn(order.deliver_by, "ship", "Shipping deadline missed. The buyer can take a refund");
+  if (role === "buyer" && order.status === "Shipped")
+    return warn(order.deliver_by + order.inspection_secs, "check your goods or open a dispute",
+      "Time is up. The supplier can claim the payment at any moment");
+  return null;
 }
 
 export const STATUS_LABEL: Record<Status, string> = {
